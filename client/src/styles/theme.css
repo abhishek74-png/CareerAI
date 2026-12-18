@@ -1,0 +1,25 @@
+/*
+  CareerAI brand theme – central colour definitions.
+  Use the CSS variables throughout the UI to guarantee consistent theming.
+*/
+:root {
+  /* Primary brand colour – Powder Blue */
+  --color-primary: #8DB9F0;
+
+  /* Secondary accent – Warm Sunset Peach */
+  --color-accent: #F5B69E;
+
+  /* Light background / secondary surface – Soft Lavender */
+  --color-surface: #E9E8F8;
+
+  /* Utility shades for hover / active states */
+  --color-primary-dark: #6c94d4;   /* darker 20% of primary */
+  --color-accent-light: #f9c9b5;   /* lighter 20% of accent */
+}
+
+/* Optional utility classes */
+.bg-primary { background-color: var(--color-primary) !important; }
+.text-primary { color: var(--color-primary) !important; }
+.bg-accent { background-color: var(--color-accent) !important; }
+.text-accent { color: var(--color-accent) !important; }
+.bg-surface { background-color: var(--color-surface) !important; }

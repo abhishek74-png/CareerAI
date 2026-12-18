@@ -1,0 +1,47 @@
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment Variables & Secrets
+.env
+.env.local
+.env.*.local
+
+# Build Outputs
+dist/
+build/
+
+# Scratch & Task Logs
+scratch/
+*.log
+verification_results.json
+
+# IDE & OS Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies and builds
+node_modules/
+client/node_modules/
+server/node_modules/
+client/dist/
+
+# Private uploaded resumes
+server/uploads/
+uploads/
+
+# Local tools and nested repositories
+.agents/
+gsd-template/
+
+# Logs and temporary files
+*.log
+scratch_*

@@ -1,0 +1,25 @@
+{
+  "name": "career-ai-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CareerAI - AI-Powered Career Guidance & Job Recommendation System",
+  "scripts": {
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build:client": "npm --prefix client run build",
+    "start:server": "npm --prefix server start"
+  },
+  "keywords": [
+    "career",
+    "ai",
+    "resume-parser",
+    "job-recommendation",
+    "skill-gap",
+    "interview-prep",
+    "react",
+    "express"
+  ],
+  "author": "Antigravity AI Engineer",
+  "license": "MIT"
+}
