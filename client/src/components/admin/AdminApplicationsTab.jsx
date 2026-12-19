@@ -217,134 +217,138 @@ export default function AdminApplicationsTab({ jobs = [], onScheduleInterview, o
 
   return (
     <div className="space-y-4">
-      {/* Filters & Compare Bar */}
-      <div className="glass-card p-4 rounded-2xl border border-powder-blue/20 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-          <div className="relative md:col-span-5">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              placeholder="Search candidate name, email, or job..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && fetchApplications()}
-              className="input-field input-field-with-icon pl-10 h-10 text-xs w-full"
-            />
-          </div>
-
-          <div className="md:col-span-4">
-            <select
-              value={jobFilter}
-              onChange={(e) => setJobFilter(e.target.value)}
-              className="input-field h-10 text-xs px-3 w-full"
-              aria-label="Filter by Job"
-            >
-              <option value="all">All Published Jobs</option>
-              {jobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.title} — {j.company || j.company_name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="input-field h-10 text-xs px-3 w-full"
-              aria-label="Filter by Status"
-            >
-              <option value="all">All Statuses</option>
-              {APPLICATION_STATUSES.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2.5 border-t border-white/10 text-xs">
-          <span className="text-slate-400">
-            Showing <strong className="text-white">{applications.length}</strong> application(s)
-          </span>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-bold uppercase text-slate-400">From</span>
+      {/* Unified Applications Container: Filters + Content Area */}
+      <div className="glass-card rounded-2xl border border-powder-blue/20 overflow-hidden">
+        {/* Filter Controls */}
+        <div className="p-4 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+            <div className="relative md:col-span-5">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="input-field h-9 text-xs px-2.5 !w-36"
-                title="From date"
+                type="text"
+                placeholder="Search candidate name, email, or job..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && fetchApplications()}
+                className="input-field input-field-with-icon pl-10 h-10 text-xs w-full"
               />
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-bold uppercase text-slate-400">To</span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="input-field h-9 text-xs px-2.5 !w-36"
-                title="To date"
-              />
+
+            <div className="md:col-span-4">
+              <select
+                value={jobFilter}
+                onChange={(e) => setJobFilter(e.target.value)}
+                className="input-field h-10 text-xs px-3 w-full"
+                aria-label="Filter by Job"
+              >
+                <option value="all">All Published Jobs</option>
+                {jobs.map((j) => (
+                  <option key={j.id} value={j.id}>
+                    {j.title} — {j.company || j.company_name}
+                  </option>
+                ))}
+              </select>
             </div>
-            {jobFilter !== 'all' && (
+
+            <div className="md:col-span-3">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="input-field h-10 text-xs px-3 w-full"
+                aria-label="Filter by Status"
+              >
+                <option value="all">All Statuses</option>
+                {APPLICATION_STATUSES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2.5 border-t border-white/10 text-xs">
+            <span className="text-slate-400">
+              Showing <strong className="text-white">{applications.length}</strong> application(s)
+            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-slate-400">From</span>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="input-field h-9 text-xs px-2.5 !w-36"
+                  title="From date"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-slate-400">To</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="input-field h-9 text-xs px-2.5 !w-36"
+                  title="To date"
+                />
+              </div>
+              {jobFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => handleCompareForJob(jobFilter)}
+                  disabled={loadingCompare}
+                  className="h-9 px-3 rounded-xl bg-warm-peach/20 border border-warm-peach/40 text-warm-peach font-bold text-[11px] inline-flex items-center gap-1.5"
+                >
+                  <BarChart2 className="w-3.5 h-3.5" />
+                  <span>{loadingCompare ? 'Loading...' : 'Compare Candidates'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => handleCompareForJob(jobFilter)}
-                disabled={loadingCompare}
-                className="h-9 px-3 rounded-xl bg-warm-peach/20 border border-warm-peach/40 text-warm-peach font-bold text-[11px] inline-flex items-center gap-1.5"
+                onClick={fetchApplications}
+                className="h-9 px-3 rounded-xl bg-powder-blue/15 border border-powder-blue/30 text-powder-blue font-bold text-[11px] inline-flex items-center gap-1.5"
               >
-                <BarChart2 className="w-3.5 h-3.5" />
-                <span>{loadingCompare ? 'Loading...' : 'Compare Candidates'}</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={fetchApplications}
-              className="h-9 px-3 rounded-xl bg-powder-blue/15 border border-powder-blue/30 text-powder-blue font-bold text-[11px] inline-flex items-center gap-1.5"
+            </div>
+          </div>
+
+          {actionBanner && (
+            <div
+              className={`p-3 rounded-xl text-xs font-bold border flex items-center justify-between gap-2 ${
+                actionBanner.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-          </div>
-        </div>
-      </div>
+              <span>{actionBanner.text}</span>
+              <button type="button" onClick={() => setActionBanner(null)}><X className="w-3.5 h-3.5" /></button>
+            </div>
+          )}
 
-      {actionBanner && (
-        <div
-          className={`p-3 rounded-xl text-xs font-bold border flex items-center justify-between gap-2 ${
-            actionBanner.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-red-500/10 border-red-500/30 text-red-300'
-          }`}
-        >
-          <span>{actionBanner.text}</span>
-          <button type="button" onClick={() => setActionBanner(null)}><X className="w-3.5 h-3.5" /></button>
+          {error && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center justify-between">
+              <span>{error}</span>
+              <button type="button" onClick={fetchApplications} className="underline font-bold">Retry</button>
+            </div>
+          )}
         </div>
-      )}
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center justify-between">
-          <span>{error}</span>
-          <button type="button" onClick={fetchApplications} className="underline font-bold">Retry</button>
-        </div>
-      )}
-
-      {/* Applications Table */}
-      <div className="glass-card rounded-2xl overflow-x-auto border border-slate-200 dark:border-white/10">
-        {loading ? (
-          <div className="p-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-            <RefreshCw className="w-4 h-4 animate-spin text-powder-blue" />
-            <span>Loading recruitment applications...</span>
-          </div>
-        ) : applications.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-400 space-y-2">
-            <Users className="w-8 h-8 text-slate-500 mx-auto" />
-            <p>No candidate applications match the current filters.</p>
-          </div>
-        ) : (
-          <table className="w-full text-left border-collapse">
+        {/* Applications List / Compact Empty State inside Same Unified Container */}
+        {!error && (
+          <div className="border-t border-white/10">
+            {loading ? (
+              <div className="py-6 px-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-powder-blue" />
+                <span>Loading recruitment applications...</span>
+              </div>
+            ) : applications.length === 0 ? (
+              <div className="py-6 px-4 flex items-center justify-center gap-2.5 text-xs text-slate-400">
+                <Users className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>No candidate applications match the current filters.</span>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50 dark:bg-slate-900/40">
                 <th className="py-3.5 px-4">CANDIDATE</th>
@@ -434,8 +438,11 @@ export default function AdminApplicationsTab({ jobs = [], onScheduleInterview, o
                   </tr>
                 );
               })}
-            </tbody>
-          </table>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
       </div>
 

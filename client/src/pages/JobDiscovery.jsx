@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { jobService } from '../services/jobService';
+import { supabase } from '../services/supabase';
 import api from '../services/api';
 import JobCard from '../components/JobCard';
 import SkillBadge from '../components/SkillBadge';
@@ -53,9 +54,17 @@ export default function JobDiscovery() {
   const [selectedJob, setSelectedJob] = useState(null);
   const [applyingJob, setApplyingJob] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [syncingLive, setSyncingLive] = useState(false);
 
   const requestSeqRef = useRef(0);
+  const selectedJobRef = useRef(null);
+  const fetchLatestSilentRef = useRef(null);
+  const lastFocusSyncRef = useRef(0);
   const activeUserId = user?.user_id || user?.id || null;
+
+  useEffect(() => {
+    selectedJobRef.current = selectedJob;
+  }, [selectedJob]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -80,15 +89,17 @@ export default function JobDiscovery() {
     limit: 24
   });
 
-  const fetchJobData = async (targetPage = 1, append = false) => {
+  const fetchJobData = async (targetPage = 1, append = false, { silent = false } = {}) => {
     const reqId = ++requestSeqRef.current;
     if (append) {
       setLoadingMore(true);
+    } else if (silent) {
+      setSyncingLive(true);
     } else {
       setLoading(true);
       setPage(1);
     }
-    setErrorMsg('');
+    if (!silent) setErrorMsg('');
 
     const filters = buildActiveFilters(targetPage);
 
@@ -104,8 +115,9 @@ export default function JobDiscovery() {
 
       if (requestSeqRef.current !== reqId) return;
 
+      let resolvedList = [];
       if (!mainRes.success) {
-        if (!append) setJobs([]);
+        if (!append && !silent) setJobs([]);
         setErrorMsg(mainRes.error || 'Unable to load jobs. Please try again.');
       } else if (activeTab === 'recommended') {
         setHasResumeAnalysis(Boolean(mainRes.hasResumeAnalysis));
@@ -115,7 +127,8 @@ export default function JobDiscovery() {
         setHasMore(false);
         setSourcesSummary(mainRes.sourcesSummary || []);
         setLastSyncedAt(mainRes.lastSyncedAt || null);
-        setJobs(mainRes.recommendations || []);
+        resolvedList = mainRes.recommendations || [];
+        setJobs(resolvedList);
       } else {
         if (typeof mainRes.hasResumeAnalysis === 'boolean') {
           setHasResumeAnalysis(mainRes.hasResumeAnalysis);
@@ -128,7 +141,27 @@ export default function JobDiscovery() {
         setPage(mainRes.page ?? targetPage);
         setSourcesSummary(mainRes.sourcesSummary || []);
         setLastSyncedAt(mainRes.lastSyncedAt || null);
+        resolvedList = incoming;
         setJobs((prev) => (append ? [...prev, ...incoming] : incoming));
+      }
+
+      // Keep currently opened job detail modal synced with live edits / unpublish / close events
+      const openJob = selectedJobRef.current;
+      if (openJob && mainRes.success && !append) {
+        const matchInList = resolvedList.find((j) => String(j.id) === String(openJob.id));
+        if (matchInList) {
+          setSelectedJob((prev) => (prev && String(prev.id) === String(matchInList.id) ? { ...prev, ...matchInList } : prev));
+        } else {
+          const detailCheck = await jobService.getJobById(openJob.id);
+          if (requestSeqRef.current === reqId) {
+            if (detailCheck.success && detailCheck.job) {
+              setSelectedJob(detailCheck.job);
+            } else {
+              setSelectedJob(null);
+              setErrorMsg('The selected job posting was unpublished or closed by an administrator.');
+            }
+          }
+        }
       }
 
       // Sync saved jobs badge & bookmark state on initial page load
@@ -149,15 +182,73 @@ export default function JobDiscovery() {
     } catch (err) {
       if (requestSeqRef.current !== reqId) return;
       console.error('Error fetching jobs:', err);
-      if (!append) setJobs([]);
+      if (!append && !silent) setJobs([]);
       setErrorMsg(err.message || 'Unable to load jobs. Please try again.');
     } finally {
       if (requestSeqRef.current === reqId) {
         setLoading(false);
         setLoadingMore(false);
+        setSyncingLive(false);
       }
     }
   };
+
+  fetchLatestSilentRef.current = () => {
+    fetchJobData(1, false, { silent: true });
+  };
+
+  // Real-time synchronization with Admin Job Management (Supabase Realtime + BroadcastChannel + focus refetch)
+  useEffect(() => {
+    let syncTimer = null;
+    const triggerSilentSync = () => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        fetchLatestSilentRef.current?.();
+      }, 250);
+    };
+
+    const jobsChannel = supabase
+      .channel('candidate-jobs-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'jobs' },
+        triggerSilentSync
+      )
+      .subscribe();
+
+    let broadcastChannel = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        broadcastChannel = new BroadcastChannel('careerai-jobs-sync');
+        broadcastChannel.onmessage = () => {
+          triggerSilentSync();
+        };
+      } catch {}
+    }
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 1500) return;
+      lastFocusSyncRef.current = now;
+      triggerSilentSync();
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      clearTimeout(syncTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (broadcastChannel) {
+        try {
+          broadcastChannel.close();
+        } catch {}
+      }
+      supabase.removeChannel(jobsChannel);
+    };
+  }, []);
 
   const handleLoadMore = () => {
     if (loadingMore || !hasMore) return;
@@ -590,6 +681,16 @@ export default function JobDiscovery() {
               {lastSyncedAt && (
                 <span>Updated {new Date(lastSyncedAt).toLocaleString()}</span>
               )}
+              <button
+                type="button"
+                onClick={() => fetchJobData(1, false, { silent: true })}
+                disabled={syncingLive}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-powder-blue/10 border border-powder-blue/25 text-powder-blue hover:bg-powder-blue/20 text-[10px] font-bold uppercase disabled:opacity-60"
+                title="Refresh live job listings"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingLive ? 'animate-spin' : ''}`} />
+                {syncingLive ? 'Syncing' : 'Sync'}
+              </button>
             </div>
           </div>
         )}
@@ -605,7 +706,7 @@ export default function JobDiscovery() {
           </div>
           <button
             type="button"
-            onClick={fetchJobData}
+            onClick={() => fetchJobData(1, false)}
             className="px-3 py-1 rounded-lg border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 text-[11px] font-bold uppercase"
           >
             Retry

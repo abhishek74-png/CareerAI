@@ -187,7 +187,18 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
                 <Clock className="w-3.5 h-3.5 text-warm-peach" /> Apply by {deadlineDate}
               </span>
             )}
+            {job.education_required && (
+              <span className="text-[11px] text-slate-400">
+                • {job.education_required}
+              </span>
+            )}
           </div>
+
+          {job.description && !hasMatchScore && (
+            <p className="text-xs text-slate-400 line-clamp-2 mb-3 leading-relaxed">
+              {job.description}
+            </p>
+          )}
 
           {/* Skills Section: Matched/Missing when analyzed, otherwise Required Skills */}
           {hasMatchScore ? (

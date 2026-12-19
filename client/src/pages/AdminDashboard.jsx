@@ -24,7 +24,9 @@ import {
   MapPin,
   Ticket,
   Copy,
-  Calendar
+  Calendar,
+  EyeOff,
+  XCircle
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from 'recharts';
 
@@ -45,9 +47,20 @@ const EMPTY_JOB_FORM = {
   expires_at: '',
   responsibilities: '',
   description: '',
+  status: 'published',
   is_published: true,
   is_active: true
 };
+
+function notifyJobsUpdated(action = 'updated') {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('careerai-jobs-sync');
+      channel.postMessage({ type: 'jobs_updated', action, at: Date.now() });
+      channel.close();
+    }
+  } catch {}
+}
 
 const EMPTY_ROLE_FORM = {
   title: '',
@@ -129,6 +142,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
             `Synced external jobs: ${res.data.inserted || 0} inserted, ${res.data.updated || 0} refreshed.`
         );
         await fetchAdminData();
+        notifyJobsUpdated('sync');
       } else {
         setBannerError(res.data?.message || 'Failed to sync external job listings.');
       }
@@ -304,6 +318,13 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
   const openEditModal = (job) => {
     setEditingJobId(job.id);
     setFormError('');
+    const derivedStatus = job.status
+      ? String(job.status).toLowerCase()
+      : job.is_published === false
+        ? 'unpublished'
+        : job.is_active === false
+          ? 'closed'
+          : 'published';
     setJobForm({
       title: job.title || '',
       company: job.company || job.company_name || '',
@@ -321,22 +342,30 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
       expires_at: toDateInputValue(job.expires_at),
       responsibilities: job.responsibilities || '',
       description: job.description || '',
-      is_published: job.is_published !== false,
-      is_active: job.is_active !== false
+      status: derivedStatus,
+      is_published: derivedStatus === 'published' || derivedStatus === 'closed',
+      is_active: derivedStatus === 'published'
     });
     setShowJobModal(true);
   };
 
-  const handleSaveJob = async (e) => {
-    e.preventDefault();
+  const handleSaveJob = async (e, overrideStatus = null) => {
+    if (e?.preventDefault) e.preventDefault();
     setFormError('');
     setBannerError('');
     setBannerSuccess('');
     setSavingJob(true);
 
     try {
+      const targetStatus = overrideStatus || jobForm.status || 'published';
+      const isPublishedFlag = targetStatus === 'published' || targetStatus === 'closed';
+      const isActiveFlag = targetStatus === 'published';
+
       const payload = {
         ...jobForm,
+        status: targetStatus,
+        is_published: isPublishedFlag,
+        is_active: isActiveFlag,
         required_skills: jobForm.required_skills
           .split(',')
           .map((s) => s.trim())
@@ -353,24 +382,24 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
       if (editingJobId) {
         res = await api.put(`/admin/jobs/${editingJobId}`, payload);
         if (res.data.success && res.data.job) {
-          setJobs((prev) => prev.map((j) => (j.id === editingJobId ? res.data.job : j)));
-          setBannerSuccess('Job posting updated successfully.');
+          setJobs((prev) => prev.map((j) => (j.id === editingJobId ? { ...res.data.job, applications_count: j.applications_count || 0 } : j)));
+          setBannerSuccess(res.data.message || 'Job posting updated successfully.');
         }
       } else {
         res = await api.post('/admin/jobs', payload);
         if (res.data.success && res.data.job) {
           setJobs((prev) => [res.data.job, ...prev]);
-          setBannerSuccess('Job posting published successfully.');
+          setBannerSuccess(res.data.message || (targetStatus === 'published' ? 'Job posting published successfully.' : 'Job posting saved as draft.'));
         }
       }
 
+      notifyJobsUpdated(editingJobId ? 'update' : 'create');
       setShowJobModal(false);
       setTimeout(() => setBannerSuccess(''), 4000);
-      // Refresh analytics so top skills and active job count update
       try {
         const analyticsRes = await api.get('/admin/analytics');
         if (analyticsRes.data.success) setAnalytics(analyticsRes.data.analytics);
-      } catch (e) {}
+      } catch (err2) {}
     } catch (err) {
       setFormError(err.response?.data?.message || 'Failed to save job posting.');
     } finally {
@@ -379,20 +408,47 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
   };
 
   const handleToggleJobStatus = async (job, mode = 'toggle') => {
-    const nextPublished = mode === 'unpublish' ? false : mode === 'publish' ? true : job.is_published === false || job.is_active === false;
-    const nextActive = mode === 'close' ? false : nextPublished;
+    const currentStatus = job.status
+      ? String(job.status).toLowerCase()
+      : job.is_published === false
+        ? 'unpublished'
+        : job.is_active === false
+          ? 'closed'
+          : 'published';
+
+    const targetStatus =
+      mode === 'published' || mode === 'publish'
+        ? 'published'
+        : mode === 'unpublished' || mode === 'unpublish'
+          ? 'unpublished'
+          : mode === 'closed' || mode === 'close'
+            ? 'closed'
+            : mode === 'draft'
+              ? 'draft'
+              : currentStatus === 'published'
+                ? 'unpublished'
+                : 'published';
+
+    const nextPublished = targetStatus === 'published' || targetStatus === 'closed';
+    const nextActive = targetStatus === 'published';
     setBannerError('');
     setBannerSuccess('');
 
     try {
       const res = await api.patch(`/admin/jobs/${job.id}/status`, {
+        status: targetStatus,
         is_active: nextActive,
         is_published: nextPublished
       });
       if (res.data.success && res.data.job) {
         setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...res.data.job, applications_count: j.applications_count || 0 } : j)));
         setBannerSuccess(res.data.message || (nextActive ? 'Job published & active.' : 'Job unpublished / closed.'));
+        notifyJobsUpdated('status');
         setTimeout(() => setBannerSuccess(''), 3000);
+        try {
+          const analyticsRes = await api.get('/admin/analytics');
+          if (analyticsRes.data.success) setAnalytics(analyticsRes.data.analytics);
+        } catch (err2) {}
       }
     } catch (err) {
       setBannerError(err.response?.data?.message || 'Failed to update job status.');
@@ -410,6 +466,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
       const res = await api.delete(`/admin/jobs/${job.id}`);
       if (res.data.success) {
         setBannerSuccess('Job posting deleted.');
+        notifyJobsUpdated('delete');
         setTimeout(() => setBannerSuccess(''), 3000);
       }
     } catch (err) {
@@ -420,7 +477,11 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
 
   const nowMs = Date.now();
   const activeJobsCount = jobs.filter(
-    (j) => j.is_active !== false && (!j.expires_at || new Date(j.expires_at).getTime() > nowMs)
+    (j) =>
+      j.is_active !== false &&
+      j.is_published !== false &&
+      (!j.status || String(j.status).toLowerCase() === 'published') &&
+      (!j.expires_at || new Date(j.expires_at).getTime() > nowMs)
   ).length;
 
   return (
@@ -772,20 +833,30 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {jobs.map((job) => {
                         const isExpired = Boolean(job.expires_at && new Date(job.expires_at).getTime() <= nowMs);
-                        const isPublished = job.is_published !== false;
-                        const statusLabel = !isPublished
-                          ? 'Unpublished'
-                          : job.is_active === false
-                            ? 'Closed'
-                            : isExpired
-                              ? 'Expired'
-                              : 'Published';
+                        const rawStatus = job.status
+                          ? String(job.status).toLowerCase()
+                          : job.is_published === false
+                            ? 'unpublished'
+                            : job.is_active === false
+                              ? 'closed'
+                              : 'published';
+                        const statusLabel = rawStatus === 'draft'
+                          ? 'Draft'
+                          : rawStatus === 'unpublished'
+                            ? 'Unpublished'
+                            : rawStatus === 'closed'
+                              ? 'Closed'
+                              : isExpired
+                                ? 'Expired'
+                                : 'Published';
                         const statusStyle =
                           statusLabel === 'Published'
                             ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                             : statusLabel === 'Expired'
                               ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                              : 'bg-slate-700/40 text-slate-400 border-slate-600/40';
+                              : statusLabel === 'Closed'
+                                ? 'bg-red-500/10 text-red-400 border-red-500/30'
+                                : 'bg-slate-700/40 text-slate-300 border-slate-600/40';
 
                         return (
                           <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
@@ -843,18 +914,37 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               <div className="inline-flex items-center gap-1.5">
+                                {statusLabel === 'Published' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleJobStatus(job, 'unpublished')}
+                                      className="p-1.5 rounded-lg border text-amber-400 border-amber-500/30 hover:bg-amber-500/10 transition-colors"
+                                      title="Unpublish Job (Hide from Candidates)"
+                                    >
+                                      <EyeOff className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleJobStatus(job, 'closed')}
+                                      className="p-1.5 rounded-lg border text-slate-400 border-slate-600/40 hover:bg-slate-700/40 transition-colors"
+                                      title="Close Job (Stop Applications)"
+                                    >
+                                      <XCircle className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleJobStatus(job, 'published')}
+                                    className="p-1.5 rounded-lg border text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10 transition-colors"
+                                    title="Publish Job (Make Visible in Candidate Job Discovery)"
+                                  >
+                                    <Power className="w-4 h-4" />
+                                  </button>
+                                )}
                                 <button
-                                  onClick={() => handleToggleJobStatus(job)}
-                                  className={`p-1.5 rounded-lg border transition-colors ${
-                                    job.is_active === false
-                                      ? 'text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10'
-                                      : 'text-amber-400 border-amber-500/30 hover:bg-amber-500/10'
-                                  }`}
-                                  title={job.is_active === false ? 'Activate Job' : 'Deactivate Job'}
-                                >
-                                  <Power className="w-4 h-4" />
-                                </button>
-                                <button
+                                  type="button"
                                   onClick={() => openEditModal(job)}
                                   className="p-1.5 text-powder-blue hover:bg-powder-blue/10 border border-powder-blue/25 rounded-lg transition-colors"
                                   title="Edit Job"
@@ -862,6 +952,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                                   <Pencil className="w-4 h-4" />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => handleDeleteJob(job)}
                                   className="p-1.5 text-red-500 hover:bg-red-500/10 border border-red-500/20 rounded-lg transition-colors"
                                   title="Delete Job"
@@ -877,67 +968,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                   </table>
                 )}
               </div>
-              {/* Recent Applications Overview Strip */}
-              <div className="glass-card p-6 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <h3 className="text-sm font-bold uppercase text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-powder-blue" /> RECENT CANDIDATE APPLICATIONS
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('applications')}
-                    className="text-xs font-bold text-powder-blue hover:underline"
-                  >
-                    Manage All Applications &rarr;
-                  </button>
-                </div>
-                {analytics?.recentApplications?.length > 0 ? (
-                  <div className="divide-y divide-white/10 text-xs">
-                    {analytics.recentApplications.map((ra) => (
-                      <div key={ra.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-white">{ra.full_name || ra.email || 'Candidate'}</span>
-                          <span className="text-slate-400"> applied for </span>
-                          <span className="font-semibold text-powder-blue">{ra.job_title}</span>
-                          <span className="text-slate-400"> at {ra.company}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
-                            {ra.status}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            {new Date(ra.applied_at || ra.created_at).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 py-4 text-center">No recent candidate applications yet.</p>
-                )}
-              </div>
             </div>
-          )}
-
-          {/* APPLICATIONS MANAGEMENT TAB */}
-          {activeTab === 'applications' && (
-            <AdminApplicationsTab
-              jobs={jobs}
-              onScheduleInterview={(app) => {
-                setPreselectedAppForInterview(app);
-                setActiveTab('interviews');
-              }}
-              onApplicationsChanged={fetchAdminData}
-            />
-          )}
-
-          {/* INTERVIEWS MANAGEMENT TAB */}
-          {activeTab === 'interviews' && (
-            <AdminInterviewsTab
-              preselectedApplication={preselectedAppForInterview}
-              onClearPreselected={() => setPreselectedAppForInterview(null)}
-              onInterviewsChanged={fetchAdminData}
-            />
           )}
 
           {/* USERS / CANDIDATE ACCOUNTS TAB */}
@@ -1185,67 +1216,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                   </div>
                 )}
               </div>
-              {/* Recent Applications Overview Strip */}
-              <div className="glass-card p-6 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <h3 className="text-sm font-bold uppercase text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-powder-blue" /> RECENT CANDIDATE APPLICATIONS
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('applications')}
-                    className="text-xs font-bold text-powder-blue hover:underline"
-                  >
-                    Manage All Applications &rarr;
-                  </button>
-                </div>
-                {analytics?.recentApplications?.length > 0 ? (
-                  <div className="divide-y divide-white/10 text-xs">
-                    {analytics.recentApplications.map((ra) => (
-                      <div key={ra.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-white">{ra.full_name || ra.email || 'Candidate'}</span>
-                          <span className="text-slate-400"> applied for </span>
-                          <span className="font-semibold text-powder-blue">{ra.job_title}</span>
-                          <span className="text-slate-400"> at {ra.company}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
-                            {ra.status}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            {new Date(ra.applied_at || ra.created_at).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 py-4 text-center">No recent candidate applications yet.</p>
-                )}
-              </div>
             </div>
-          )}
-
-          {/* APPLICATIONS MANAGEMENT TAB */}
-          {activeTab === 'applications' && (
-            <AdminApplicationsTab
-              jobs={jobs}
-              onScheduleInterview={(app) => {
-                setPreselectedAppForInterview(app);
-                setActiveTab('interviews');
-              }}
-              onApplicationsChanged={fetchAdminData}
-            />
-          )}
-
-          {/* INTERVIEWS MANAGEMENT TAB */}
-          {activeTab === 'interviews' && (
-            <AdminInterviewsTab
-              preselectedApplication={preselectedAppForInterview}
-              onClearPreselected={() => setPreselectedAppForInterview(null)}
-              onInterviewsChanged={fetchAdminData}
-            />
           )}
 
           {/* JOB CATEGORIES & LOCATIONS TAXONOMY TAB */}
@@ -1350,67 +1321,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                   )}
                 </div>
               </div>
-              {/* Recent Applications Overview Strip */}
-              <div className="glass-card p-6 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <h3 className="text-sm font-bold uppercase text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-powder-blue" /> RECENT CANDIDATE APPLICATIONS
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('applications')}
-                    className="text-xs font-bold text-powder-blue hover:underline"
-                  >
-                    Manage All Applications &rarr;
-                  </button>
-                </div>
-                {analytics?.recentApplications?.length > 0 ? (
-                  <div className="divide-y divide-white/10 text-xs">
-                    {analytics.recentApplications.map((ra) => (
-                      <div key={ra.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-white">{ra.full_name || ra.email || 'Candidate'}</span>
-                          <span className="text-slate-400"> applied for </span>
-                          <span className="font-semibold text-powder-blue">{ra.job_title}</span>
-                          <span className="text-slate-400"> at {ra.company}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
-                            {ra.status}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            {new Date(ra.applied_at || ra.created_at).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 py-4 text-center">No recent candidate applications yet.</p>
-                )}
-              </div>
             </div>
-          )}
-
-          {/* APPLICATIONS MANAGEMENT TAB */}
-          {activeTab === 'applications' && (
-            <AdminApplicationsTab
-              jobs={jobs}
-              onScheduleInterview={(app) => {
-                setPreselectedAppForInterview(app);
-                setActiveTab('interviews');
-              }}
-              onApplicationsChanged={fetchAdminData}
-            />
-          )}
-
-          {/* INTERVIEWS MANAGEMENT TAB */}
-          {activeTab === 'interviews' && (
-            <AdminInterviewsTab
-              preselectedApplication={preselectedAppForInterview}
-              onClearPreselected={() => setPreselectedAppForInterview(null)}
-              onInterviewsChanged={fetchAdminData}
-            />
           )}
 
           {/* PLATFORM CONTENT MANAGEMENT TAB (CAREER ROLES & SKILLS) */}
@@ -1584,67 +1495,7 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                   )}
                 </div>
               </div>
-              {/* Recent Applications Overview Strip */}
-              <div className="glass-card p-6 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                  <h3 className="text-sm font-bold uppercase text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-powder-blue" /> RECENT CANDIDATE APPLICATIONS
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('applications')}
-                    className="text-xs font-bold text-powder-blue hover:underline"
-                  >
-                    Manage All Applications &rarr;
-                  </button>
-                </div>
-                {analytics?.recentApplications?.length > 0 ? (
-                  <div className="divide-y divide-white/10 text-xs">
-                    {analytics.recentApplications.map((ra) => (
-                      <div key={ra.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-white">{ra.full_name || ra.email || 'Candidate'}</span>
-                          <span className="text-slate-400"> applied for </span>
-                          <span className="font-semibold text-powder-blue">{ra.job_title}</span>
-                          <span className="text-slate-400"> at {ra.company}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
-                            {ra.status}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            {new Date(ra.applied_at || ra.created_at).toLocaleDateString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 py-4 text-center">No recent candidate applications yet.</p>
-                )}
-              </div>
             </div>
-          )}
-
-          {/* APPLICATIONS MANAGEMENT TAB */}
-          {activeTab === 'applications' && (
-            <AdminApplicationsTab
-              jobs={jobs}
-              onScheduleInterview={(app) => {
-                setPreselectedAppForInterview(app);
-                setActiveTab('interviews');
-              }}
-              onApplicationsChanged={fetchAdminData}
-            />
-          )}
-
-          {/* INTERVIEWS MANAGEMENT TAB */}
-          {activeTab === 'interviews' && (
-            <AdminInterviewsTab
-              preselectedApplication={preselectedAppForInterview}
-              onClearPreselected={() => setPreselectedAppForInterview(null)}
-              onInterviewsChanged={fetchAdminData}
-            />
           )}
         </>
       )}
@@ -1860,32 +1711,56 @@ export default function AdminDashboard({ defaultTab = 'analytics' }) {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-6 pt-1">
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={jobForm.is_published}
-                    onChange={(e) => setJobForm({ ...jobForm, is_published: e.target.checked, is_active: e.target.checked })}
-                    className="rounded border-powder-blue/40"
-                  />
-                  Publish Job Immediately (visible to candidates)
-                </label>
+              <div className="grid sm:grid-cols-2 gap-3 items-center pt-1">
+                <div>
+                  <label className="block font-bold uppercase text-slate-400 mb-1">LISTING STATUS</label>
+                  <select
+                    value={jobForm.status || 'published'}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      setJobForm({
+                        ...jobForm,
+                        status: nextStatus,
+                        is_published: nextStatus === 'published' || nextStatus === 'closed',
+                        is_active: nextStatus === 'published'
+                      });
+                    }}
+                    className="input-field text-xs font-medium"
+                  >
+                    <option value="published">Published (Visible in Candidate Job Discovery)</option>
+                    <option value="draft">Draft (Save privately, hidden from candidates)</option>
+                    <option value="unpublished">Unpublished (Hidden from candidates)</option>
+                    <option value="closed">Closed (Applications closed, hidden from active discovery)</option>
+                  </select>
+                </div>
 
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={jobForm.is_active}
-                    onChange={(e) => setJobForm({ ...jobForm, is_active: e.target.checked })}
-                    className="rounded border-powder-blue/40"
-                  />
-                  Accepting Applications (Open)
-                </label>
+                <div className="pt-5 text-[11px] text-slate-400">
+                  {jobForm.status === 'published'
+                    ? 'Visible to all candidates immediately after saving.'
+                    : 'Hidden from Candidate Job Discovery until published.'}
+                </div>
               </div>
 
-              <div className="pt-2 flex justify-end gap-2">
+              <div className="pt-2 flex flex-wrap justify-end gap-2">
                 <button type="button" onClick={() => setShowJobModal(false)} className="btn-secondary text-xs">CANCEL</button>
+                {!editingJobId && (
+                  <button
+                    type="button"
+                    disabled={savingJob}
+                    onClick={() => handleSaveJob(null, 'draft')}
+                    className="pill-border-button text-xs py-2 px-4 rounded-xl font-bold disabled:opacity-50"
+                  >
+                    SAVE AS DRAFT
+                  </button>
+                )}
                 <button type="submit" disabled={savingJob} className="btn-primary text-xs disabled:opacity-50">
-                  {savingJob ? 'SAVING...' : editingJobId ? 'SAVE CHANGES' : 'PUBLISH JOB'}
+                  {savingJob
+                    ? 'SAVING...'
+                    : editingJobId
+                      ? 'SAVE CHANGES'
+                      : jobForm.status === 'published'
+                        ? 'PUBLISH JOB'
+                        : 'SAVE JOB'}
                 </button>
               </div>
             </form>

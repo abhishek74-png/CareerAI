@@ -94,6 +94,7 @@ export const jobService = {
           success: true,
           jobs: response.data.jobs || [],
           totalCount: response.data.totalCount ?? (response.data.jobs || []).length,
+          directCount: response.data.directCount ?? null,
           indiaCount: response.data.indiaCount ?? null,
           remoteIndiaCount: response.data.remoteIndiaCount ?? null,
           filteredCount: response.data.filteredCount ?? response.data.count ?? (response.data.jobs || []).length,
@@ -117,7 +118,7 @@ export const jobService = {
       const { data, error } = await supabase
         .from('jobs')
         .select('*')
-        .or('is_active.eq.true,is_active.is.null')
+        .eq('is_active', true)
         .order('created_at', { ascending: false });
 
       if (error) {
@@ -129,7 +130,34 @@ export const jobService = {
         };
       }
 
-      const allRows = data || [];
+      const nowMs = Date.now();
+      const allRows = (data || [])
+        .filter((j) => {
+          if (j.is_active === false || j.is_published === false) return false;
+          const st = String(j.status || '').toLowerCase().trim();
+          if (st && st !== 'published') return false;
+          if (!j.expires_at) return true;
+          const expMs = new Date(j.expires_at).getTime();
+          return Number.isNaN(expMs) || expMs > nowMs;
+        })
+        .map((j) => {
+          const sourceName = j.source || 'CareerAI Direct';
+          const isImported = Boolean(j.external_id) || (sourceName !== 'CareerAI Direct' && sourceName !== 'Manual');
+          return {
+            ...j,
+            status: 'published',
+            source: sourceName,
+            isImported,
+            is_imported: isImported
+          };
+        })
+        .sort((a, b) => {
+          const aDirect = a.isImported ? 0 : 1;
+          const bDirect = b.isImported ? 0 : 1;
+          if (bDirect !== aDirect) return bDirect - aDirect;
+          return new Date(b.posted_at || b.created_at || 0).getTime() - new Date(a.posted_at || a.created_at || 0).getTime();
+        });
+
       const filtered = filterJobsLocally(allRows, filters).map((j) => ({
         ...j,
         matchPercentage: null,
@@ -142,6 +170,7 @@ export const jobService = {
         success: true,
         jobs: filtered,
         totalCount: allRows.length,
+        directCount: allRows.filter((j) => !j.isImported).length,
         count: filtered.length,
         hasResumeAnalysis: false
       };

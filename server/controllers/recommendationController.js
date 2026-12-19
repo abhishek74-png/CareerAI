@@ -229,7 +229,9 @@ exports.getRecommendedJobs = async (req, res, next) => {
 
     const nowMs = Date.now();
     const dbJobs = (context.jobs || []).filter((j) => {
-      if (j.is_active === false) return false;
+      if (j.is_active === false || j.is_published === false) return false;
+      const st = String(j.status || '').toLowerCase().trim();
+      if (st && st !== 'published') return false;
       if (!j.expires_at) return true;
       const expMs = new Date(j.expires_at).getTime();
       return Number.isNaN(expMs) || expMs > nowMs;

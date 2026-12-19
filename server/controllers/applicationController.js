@@ -77,7 +77,16 @@ exports.getApplications = async (req, res, next) => {
       query = query.eq('user_id', userId);
     }
 
-    const { data, error } = await query;
+    let { data, error } = await query;
+    if (error && isMissingSchemaError(error) && profileId) {
+      const retryApps = await supabaseClient
+        .from('applications')
+        .select('*')
+        .eq('profile_id', profileId)
+        .order('created_at', { ascending: false });
+      data = retryApps.data;
+      error = retryApps.error;
+    }
     if (error) {
       console.error('Error fetching applications from Supabase:', error.message);
       throw error;
@@ -216,24 +225,37 @@ exports.createApplication = async (req, res, next) => {
     let resolvedTitle = String(job_title).trim();
     let resolvedCompany = String(company).trim();
     if (safeJobId) {
-      const { data: jobRow, error: jobErr } = await supabaseClient
+      let { data: jobRow, error: jobErr } = await supabaseClient
         .from('jobs')
-        .select('id, title, company, company_name, is_active, is_published, expires_at')
+        .select('id, title, company, is_active, is_published, status, expires_at')
         .eq('id', safeJobId)
         .maybeSingle();
 
+      if (jobErr && isMissingSchemaError(jobErr)) {
+        const retryJob = await supabaseClient
+          .from('jobs')
+          .select('id, title, company, is_active, expires_at')
+          .eq('id', safeJobId)
+          .maybeSingle();
+        jobRow = retryJob.data;
+        jobErr = retryJob.error;
+      }
+
       if (jobErr && !isMissingSchemaError(jobErr)) throw jobErr;
 
-      if (jobRow) {
-        if (jobRow.is_active === false || jobRow.is_published === false) {
-          return res.status(400).json({ success: false, message: 'This job position is closed or unpublished.' });
-        }
-        if (jobRow.expires_at && new Date(jobRow.expires_at).getTime() <= Date.now()) {
-          return res.status(400).json({ success: false, message: 'The application deadline for this job has passed.' });
-        }
-        resolvedTitle = jobRow.title || resolvedTitle;
-        resolvedCompany = jobRow.company || jobRow.company_name || resolvedCompany;
+      if (!jobRow) {
+        return res.status(404).json({ success: false, message: 'This job listing is closed, unpublished, or no longer available.' });
       }
+
+      const st = String(jobRow.status || '').toLowerCase().trim();
+      if (jobRow.is_active === false || jobRow.is_published === false || (st && st !== 'published')) {
+        return res.status(400).json({ success: false, message: 'This job position is closed or unpublished.' });
+      }
+      if (jobRow.expires_at && new Date(jobRow.expires_at).getTime() <= Date.now()) {
+        return res.status(400).json({ success: false, message: 'The application deadline for this job has passed.' });
+      }
+      resolvedTitle = jobRow.title || resolvedTitle;
+      resolvedCompany = jobRow.company || jobRow.company_name || resolvedCompany;
     }
 
     // Validate required applicant fields when submitting a full recruitment application
@@ -292,7 +314,15 @@ exports.createApplication = async (req, res, next) => {
     } else {
       dupQuery = dupQuery.eq('user_id', userId);
     }
-    const { data: userApps, error: fetchErr } = await dupQuery;
+    let { data: userApps, error: fetchErr } = await dupQuery;
+    if (fetchErr && isMissingSchemaError(fetchErr) && profileId) {
+      const retryDup = await supabaseClient
+        .from('applications')
+        .select('id, job_id, job_title, company')
+        .eq('profile_id', profileId);
+      userApps = retryDup.data;
+      fetchErr = retryDup.error;
+    }
     if (fetchErr) throw fetchErr;
 
     const existingDup = (userApps || []).find((app) => {
@@ -367,11 +397,19 @@ exports.createApplication = async (req, res, next) => {
       .single();
 
     if (insertErr && isMissingSchemaError(insertErr)) {
-      const retry = await supabaseClient
+      let retry = await supabaseClient
         .from('applications')
         .insert([basePayload])
         .select()
         .single();
+      if (retry.error && isMissingSchemaError(retry.error)) {
+        const { user_id: _omittedUserId, ...legacyBase } = basePayload;
+        retry = await supabaseClient
+          .from('applications')
+          .insert([legacyBase])
+          .select()
+          .single();
+      }
       newApp = retry.data;
       insertErr = retry.error;
     }

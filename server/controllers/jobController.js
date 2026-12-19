@@ -97,7 +97,18 @@ async function getCandidateProfileData(req) {
   }
 }
 
-// Fetch active, non-expired jobs from Supabase and merge with real external job feeds
+function isJobPubliclyVisible(job, nowMs = Date.now()) {
+  if (!job) return false;
+  if (job.is_active === false) return false;
+  if (job.is_published === false) return false;
+  const st = String(job.status || '').toLowerCase().trim();
+  if (st && st !== 'published') return false;
+  if (!job.expires_at) return true;
+  const expMs = new Date(job.expires_at).getTime();
+  return Number.isNaN(expMs) || expMs > nowMs;
+}
+
+// Fetch active, published, non-expired jobs from Supabase and merge with real external job feeds
 async function fetchAvailableJobs(client = supabase, { includeExternal = true, forceRefresh = false } = {}) {
   const { data, error } = await client
     .from('jobs')
@@ -112,12 +123,7 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
 
   const nowMs = Date.now();
   const dbActiveJobs = (data || [])
-    .filter((j) => {
-      if (j.is_published === false) return false;
-      if (!j.expires_at) return true;
-      const expMs = new Date(j.expires_at).getTime();
-      return Number.isNaN(expMs) || expMs > nowMs;
-    })
+    .filter((j) => isJobPubliclyVisible(j, nowMs))
     .map((j) => {
       const sourceName = j.source || 'CareerAI Direct';
       const isImported = Boolean(j.external_id) || (sourceName !== 'CareerAI Direct' && sourceName !== 'Manual');
@@ -125,6 +131,9 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
       const category = j.category || jobAggregatorService.classifyJobCategory(j.title, j.required_skills, j.employment_type);
       return {
         ...j,
+        status: j.status || 'published',
+        is_published: true,
+        is_active: true,
         source: sourceName,
         isImported,
         is_imported: isImported,
@@ -136,8 +145,9 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
       };
     });
 
+  const directCount = dbActiveJobs.filter((j) => !j.isImported).length;
   let sourcesSummary = [
-    { source: 'CareerAI Direct', status: 'ok', count: dbActiveJobs.filter((j) => !j.isImported).length }
+    { source: 'CareerAI Direct', status: 'ok', count: directCount }
   ];
   let lastSyncedAt = dbActiveJobs[0]?.last_synced_at || null;
   let combined = [...dbActiveJobs];
@@ -184,13 +194,14 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
   }
 
   combined.sort((a, b) => {
-    // India-first priority, with manual/direct Indian postings & newest listings at the top
+    // Always prioritize Admin-published CareerAI Direct listings first so new postings appear at the top
+    const aDirect = a.isImported ? 0 : 1;
+    const bDirect = b.isImported ? 0 : 1;
+    if (bDirect !== aDirect) return bDirect - aDirect;
+    // Within each group, India-first then newest listings
     const aIndia = a.isIndia ? 1 : 0;
     const bIndia = b.isIndia ? 1 : 0;
     if (bIndia !== aIndia) return bIndia - aIndia;
-    const aDirect = a.isImported ? 0 : 1;
-    const bDirect = b.isImported ? 0 : 1;
-    if (aIndia && bIndia && bDirect !== aDirect) return bDirect - aDirect;
     const aTime = new Date(a.posted_at || a.created_at || 0).getTime();
     const bTime = new Date(b.posted_at || b.created_at || 0).getTime();
     return bTime - aTime;
@@ -202,6 +213,7 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
   return {
     jobs: combined,
     dbCount: dbActiveJobs.length,
+    directCount,
     indiaCount,
     remoteIndiaCount,
     sourcesSummary,
@@ -429,7 +441,15 @@ async function getSavedJobIds(req, profileId) {
     } else {
       query = query.eq('user_id', userId);
     }
-    const { data, error } = await query;
+    let { data, error } = await query;
+    if (error && profileId) {
+      const retry = await userClient
+        .from('saved_jobs')
+        .select('job_id')
+        .eq('profile_id', profileId);
+      data = retry.data;
+      error = retry.error;
+    }
     if (!error && Array.isArray(data)) {
       data.forEach((item) => {
         if (item.job_id) set.add(String(item.job_id));
@@ -457,7 +477,15 @@ async function getAppliedJobIds(req, profileId) {
     } else {
       query = query.eq('user_id', userId);
     }
-    const { data, error } = await query;
+    let { data, error } = await query;
+    if (error && profileId) {
+      const retry = await userClient
+        .from('applications')
+        .select('job_id, job_title, company')
+        .eq('profile_id', profileId);
+      data = retry.data;
+      error = retry.error;
+    }
     if (!error && Array.isArray(data)) {
       data.forEach((item) => {
         if (item.job_id) set.add(String(item.job_id));
@@ -519,7 +547,7 @@ exports.getJobs = async (req, res, next) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 24));
 
-    const { jobs: allJobs, indiaCount, remoteIndiaCount, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
+    const { jobs: allJobs, directCount, indiaCount, remoteIndiaCount, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
       includeExternal: true,
       forceRefresh
     });
@@ -547,6 +575,7 @@ exports.getJobs = async (req, res, next) => {
     res.json({
       success: true,
       totalCount: allJobs.length,
+      directCount,
       indiaCount,
       remoteIndiaCount,
       filteredCount: totalFiltered,
@@ -624,16 +653,6 @@ exports.getRecommendedJobs = async (req, res, next) => {
       totalCount: allJobs.length,
       indiaCount,
       remoteIndiaCount,
-      count: sortedRecommendations.length,
-      sourcesSummary,
-      lastSyncedAt,
-      recommendations: sortedRecommendations.slice(0, limit)
-    });
-
-    res.json({
-      success: true,
-      hasResumeAnalysis: true,
-      totalCount: allJobs.length,
       count: sortedRecommendations.length,
       sourcesSummary,
       lastSyncedAt,

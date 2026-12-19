@@ -52,6 +52,54 @@ function parseOptionalDate(val, label) {
   return parsed.toISOString();
 }
 
+function resolveJobLifecycle(body = {}, isUpdate = false) {
+  const rawStatus = String(body.status || body.action || '').trim().toLowerCase();
+  if (rawStatus === 'published' || rawStatus === 'publish') {
+    return { status: 'published', is_published: true, is_active: true };
+  }
+  if (rawStatus === 'draft') {
+    return { status: 'draft', is_published: false, is_active: false };
+  }
+  if (rawStatus === 'unpublished' || rawStatus === 'unpublish') {
+    return { status: 'unpublished', is_published: false, is_active: false };
+  }
+  if (rawStatus === 'closed' || rawStatus === 'close') {
+    return { status: 'closed', is_published: true, is_active: false };
+  }
+
+  const hasPublishedFlag = typeof body.is_published === 'boolean';
+  const hasActiveFlag = typeof body.is_active === 'boolean';
+  const is_published = hasPublishedFlag ? body.is_published : (hasActiveFlag ? body.is_active : true);
+  // Draft/unpublished jobs must never stay is_active=true so RLS and fallbacks hide them reliably
+  const is_active = !is_published ? false : (hasActiveFlag ? body.is_active : true);
+  const status = !is_published ? (isUpdate ? 'unpublished' : 'draft') : (is_active ? 'published' : 'closed');
+
+  return { status, is_published, is_active };
+}
+
+function normalizeAdminJobRow(job, appCount = undefined) {
+  if (!job) return job;
+  const rawStatus = job.status ? String(job.status).toLowerCase().trim() : '';
+  let status = rawStatus;
+  if (!['draft', 'published', 'unpublished', 'closed'].includes(status)) {
+    if (job.is_published === false) status = 'unpublished';
+    else if (job.is_active === false) status = 'closed';
+    else status = 'published';
+  }
+  const is_published = status === 'published' || status === 'closed'
+    ? (job.is_published !== undefined ? Boolean(job.is_published) : true)
+    : false;
+  const is_active = status === 'published' && job.is_active !== false;
+
+  return {
+    ...job,
+    status,
+    is_published,
+    is_active,
+    ...(typeof appCount === 'number' ? { applications_count: appCount } : {})
+  };
+}
+
 function validateAndBuildJobPayloads(body = {}, userId = null, isUpdate = false) {
   const title = String(body.title || '').trim();
   const company = String(body.company || body.company_name || '').trim();
@@ -83,43 +131,69 @@ function validateAndBuildJobPayloads(body = {}, userId = null, isUpdate = false)
     throw new Error('Expiry date must be later than the posted date.');
   }
 
-  const is_published = body.is_published !== undefined ? Boolean(body.is_published) : (body.is_active !== undefined ? Boolean(body.is_active) : true);
-  const is_active = body.is_active !== undefined ? Boolean(body.is_active) : is_published;
+  const lifecycle = resolveJobLifecycle(body, isUpdate);
   const nowIso = new Date().toISOString();
 
   const basePayload = {
     title,
     company,
-    company_name: company,
     company_logo,
     location,
     work_mode,
-    remote: work_mode,
     employment_type,
-    job_type: employment_type,
     experience_required,
-    experience_level: experience_required,
     salary_range,
     description,
     required_skills,
     preferred_skills,
     education_required,
     application_url,
-    is_active,
-    updated_at: nowIso
+    is_active: lifecycle.is_active
   };
 
   const fullPayload = {
     ...basePayload,
     category,
     responsibilities,
-    is_published,
+    status: lifecycle.status,
+    is_published: lifecycle.is_published,
+    source: String(body.source || 'CareerAI Direct').trim() || 'CareerAI Direct',
+    last_synced_at: nowIso,
+    updated_at: nowIso,
     ...(posted_at ? { posted_at } : {}),
     expires_at,
     ...(!isUpdate && userId ? { created_by: userId } : {})
   };
 
-  return { fullPayload, basePayload };
+  return { fullPayload, basePayload, lifecycle };
+}
+
+async function executeJobMutationWithColumnFallback(runMutation, payload) {
+  let current = { ...payload };
+  let lastResult = null;
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    lastResult = await runMutation(current);
+    const err = lastResult?.error;
+    if (!err) return lastResult;
+
+    const msg = String(err.message || '');
+    const code = String(err.code || '');
+    const isSchemaErr = code === '42703' || code === 'PGRST204' || msg.toLowerCase().includes('column');
+    if (!isSchemaErr) return lastResult;
+
+    const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+    const pgMatch = msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+    const missingCol = pgrstMatch?.[1] || pgMatch?.[1] || null;
+
+    if (missingCol && Object.prototype.hasOwnProperty.call(current, missingCol)) {
+      delete current[missingCol];
+      continue;
+    }
+    break;
+  }
+
+  return lastResult;
 }
 
 async function checkDuplicateJob(adminClient, { company, title, location, application_url }, excludeId = null) {
@@ -636,11 +710,7 @@ exports.getAdminJobs = async (req, res, next) => {
     }
 
     const jobs = (jobsRes.data || [])
-      .map((j) => ({
-        ...j,
-        is_published: j.is_published !== undefined ? j.is_published : j.is_active !== false,
-        applications_count: appCountMap.get(j.id) || 0
-      }))
+      .map((j) => normalizeAdminJobRow(j, appCountMap.get(j.id) || 0))
       .sort((a, b) => {
         const aTime = new Date(a.posted_at || a.created_at || 0).getTime();
         const bTime = new Date(b.posted_at || b.created_at || 0).getTime();
@@ -671,13 +741,10 @@ exports.createJob = async (req, res, next) => {
       });
     }
 
-    let { data, error } = await adminClient.from('jobs').insert([payloads.fullPayload]).select().single();
-
-    if (error && (error.code === '42703' || error.code === 'PGRST204' || error.message?.includes('column'))) {
-      const retry = await adminClient.from('jobs').insert([payloads.basePayload]).select().single();
-      data = retry.data;
-      error = retry.error;
-    }
+    let { data, error } = await executeJobMutationWithColumnFallback(
+      (payload) => adminClient.from('jobs').insert([payload]).select().single(),
+      payloads.fullPayload
+    );
 
     if (error) {
       if (error.code === '23505') {
@@ -689,10 +756,18 @@ exports.createJob = async (req, res, next) => {
       return res.status(400).json({ success: false, message: error.message || 'Failed to create job.' });
     }
 
+    const normalizedJob = normalizeAdminJobRow({
+      ...data,
+      status: data?.status || payloads.lifecycle.status,
+      is_published: data?.is_published !== undefined ? data.is_published : payloads.lifecycle.is_published
+    }, 0);
+
     res.status(201).json({
       success: true,
-      message: 'Job posting created successfully.',
-      job: data
+      message: payloads.lifecycle.status === 'published'
+        ? 'Job posting published and visible to candidates.'
+        : 'Job posting saved as draft (hidden from candidates).',
+      job: normalizedJob
     });
   } catch (err) {
     next(err);
@@ -719,23 +794,10 @@ exports.updateJob = async (req, res, next) => {
       });
     }
 
-    let { data, error } = await adminClient
-      .from('jobs')
-      .update(payloads.fullPayload)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error && (error.code === '42703' || error.code === 'PGRST204' || error.message?.includes('column'))) {
-      const retry = await adminClient
-        .from('jobs')
-        .update(payloads.basePayload)
-        .eq('id', id)
-        .select()
-        .single();
-      data = retry.data;
-      error = retry.error;
-    }
+    let { data, error } = await executeJobMutationWithColumnFallback(
+      (payload) => adminClient.from('jobs').update(payload).eq('id', id).select().single(),
+      payloads.fullPayload
+    );
 
     if (error) {
       if (error.code === '23505') {
@@ -747,10 +809,16 @@ exports.updateJob = async (req, res, next) => {
       return res.status(400).json({ success: false, message: error.message || 'Job posting not found or failed to update.' });
     }
 
+    const normalizedJob = normalizeAdminJobRow({
+      ...data,
+      status: data?.status || payloads.lifecycle.status,
+      is_published: data?.is_published !== undefined ? data.is_published : payloads.lifecycle.is_published
+    });
+
     res.json({
       success: true,
       message: 'Job posting updated successfully.',
-      job: data
+      job: normalizedJob
     });
   } catch (err) {
     next(err);
@@ -760,46 +828,48 @@ exports.updateJob = async (req, res, next) => {
 exports.toggleJobStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { is_active, is_published } = req.body || {};
-    if (typeof is_active !== 'boolean' && typeof is_published !== 'boolean') {
-      return res.status(400).json({ success: false, message: 'is_active or is_published boolean flag is required.' });
+    const { status, is_active, is_published } = req.body || {};
+    if (!status && typeof is_active !== 'boolean' && typeof is_published !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'status, is_active, or is_published is required.' });
     }
 
+    const lifecycle = resolveJobLifecycle({ status, is_active, is_published }, true);
     const adminClient = getAdminClient(req);
+    const nowIso = new Date().toISOString();
     const fullUpdate = {
-      ...(typeof is_active === 'boolean' ? { is_active } : {}),
-      ...(typeof is_published === 'boolean' ? { is_published, is_active: typeof is_active === 'boolean' ? is_active : is_published } : {}),
-      updated_at: new Date().toISOString()
+      status: lifecycle.status,
+      is_published: lifecycle.is_published,
+      is_active: lifecycle.is_active,
+      last_synced_at: nowIso,
+      updated_at: nowIso
     };
 
-    let { data, error } = await adminClient
-      .from('jobs')
-      .update(fullUpdate)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error && (error.code === '42703' || error.code === 'PGRST204' || /is_published|column/i.test(error.message))) {
-      const fallbackActive = typeof is_active === 'boolean' ? is_active : Boolean(is_published);
-      const retry = await adminClient
-        .from('jobs')
-        .update({ is_active: fallbackActive, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .select()
-        .single();
-      data = retry.data;
-      error = retry.error;
-    }
+    let { data, error } = await executeJobMutationWithColumnFallback(
+      (payload) => adminClient.from('jobs').update(payload).eq('id', id).select().single(),
+      fullUpdate
+    );
 
     if (error || !data) {
       return res.status(400).json({ success: false, message: error?.message || 'Failed to update job status.' });
     }
 
-    const activeState = data.is_active !== false && data.is_published !== false;
+    const normalizedJob = normalizeAdminJobRow({
+      ...data,
+      status: data?.status || lifecycle.status,
+      is_published: data?.is_published !== undefined ? data.is_published : lifecycle.is_published
+    });
+
+    const msgMap = {
+      published: 'Job listing published & now visible in Candidate Job Discovery.',
+      draft: 'Job listing saved as draft (hidden from candidates).',
+      unpublished: 'Job listing unpublished & removed from Candidate Job Discovery.',
+      closed: 'Job listing closed & removed from active Candidate Job Discovery.'
+    };
+
     res.json({
       success: true,
-      message: activeState ? 'Job listing published & active.' : 'Job listing unpublished / closed.',
-      job: data
+      message: msgMap[lifecycle.status] || 'Job status updated.',
+      job: normalizedJob
     });
   } catch (err) {
     next(err);

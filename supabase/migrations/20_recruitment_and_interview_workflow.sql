@@ -8,10 +8,11 @@
 
 BEGIN;
 
--- 1. Extend public.jobs with responsibilities & explicit publish flag
+-- 1. Extend public.jobs with responsibilities, updated_at & explicit publish flag
 ALTER TABLE public.jobs
   ADD COLUMN IF NOT EXISTS responsibilities TEXT,
-  ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT true;
+  ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 UPDATE public.jobs
 SET is_published = COALESCE(is_active, true)
