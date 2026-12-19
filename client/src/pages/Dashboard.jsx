@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import JobCard from '../components/JobCard';
 import SkillBadge from '../components/SkillBadge';
+import RecruitmentNotificationsPanel from '../components/RecruitmentNotificationsPanel';
 import { 
   Sparkles, 
   FileText, 
@@ -192,6 +193,9 @@ export default function Dashboard() {
         </div>
 
       </div>
+
+      {/* RECRUITMENT INTERVIEWS & NOTIFICATIONS */}
+      <RecruitmentNotificationsPanel compact={true} />
 
       {/* RECOMMENDED JOBS SECTION */}
       <div className="space-y-4 pt-4">

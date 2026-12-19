@@ -256,6 +256,7 @@
   background-color: rgba(11, 16, 27, 0.75);
   border-color: rgba(141, 185, 240, 0.22);
   color: #f8fafc;
+  color-scheme: dark;
 }
 .input-field:focus {
   border-color: #8DB9F0;
@@ -266,6 +267,24 @@
 }
 .input-field::placeholder {
   color: #94a3b8;
+}
+
+/* Preserve CareerAI dark & light surface styling on browser autofill */
+.input-field:-webkit-autofill,
+.input-field:-webkit-autofill:hover,
+.input-field:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #f5f4fc inset !important;
+  -webkit-text-fill-color: #1e293b !important;
+  caret-color: #1e293b;
+  transition: background-color 5000s ease-in-out 0s;
+}
+.dark .input-field:-webkit-autofill,
+.dark .input-field:-webkit-autofill:hover,
+.dark .input-field:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #0f1626 inset !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  caret-color: #f8fafc;
+  border-color: rgba(141, 185, 240, 0.35);
 }
 
 /* Explicit padding override for inputs with left icons */

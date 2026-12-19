@@ -60,6 +60,10 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
   const salaryDisplay = formatSalary(job);
   const postedRaw = job.posted_at || job.created_at;
   const postedDate = postedRaw ? new Date(postedRaw).toLocaleDateString() : null;
+  const deadlineRaw = job.expires_at;
+  const deadlineDate = deadlineRaw && !Number.isNaN(new Date(deadlineRaw).getTime())
+    ? new Date(deadlineRaw).toLocaleDateString()
+    : null;
   const lastUpdatedRaw = job.last_synced_at || job.updated_at;
   const lastUpdatedDate = lastUpdatedRaw ? new Date(lastUpdatedRaw).toLocaleDateString() : null;
   const sourceLabel = job.source || 'CareerAI Direct';
@@ -135,6 +139,12 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
                 }`}>
                   {sourceLabel}
                 </span>
+
+                {job.isIndia && (
+                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-md border bg-emerald-500/10 border-emerald-500/30 text-emerald-300">
+                    {job.isRemoteIndia ? 'Remote India' : (job.city || 'India')}
+                  </span>
+                )}
               </div>
 
               {experience && (
@@ -169,7 +179,12 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
             )}
             {postedDate && (
               <span className="flex items-center gap-1 text-slate-400" title={lastUpdatedDate ? `Last synced: ${lastUpdatedDate}` : undefined}>
-                <Calendar className="w-3.5 h-3.5 text-slate-400" /> {postedDate}
+                <Calendar className="w-3.5 h-3.5 text-slate-400" /> Posted {postedDate}
+              </span>
+            )}
+            {deadlineDate && (
+              <span className="flex items-center gap-1 text-warm-peach" title="Application deadline">
+                <Clock className="w-3.5 h-3.5 text-warm-peach" /> Apply by {deadlineDate}
               </span>
             )}
           </div>
@@ -225,13 +240,13 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
           >
             VIEW DETAILS ›
           </button>
-          {hasExternalUrl ? (
+          {isImported && hasExternalUrl ? (
             <a
               href={job.application_url}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => {
-                if (onApply) onApply(job);
+                if (onApply && !job.isApplied) onApply(job);
               }}
               className={`glow-brand-button text-[11px] py-1.5 px-3.5 flex items-center gap-1 font-semibold rounded-lg ${
                 job.isApplied ? 'bg-powder-blue/20 border-powder-blue/40 text-powder-blue' : ''
@@ -242,11 +257,12 @@ export default function JobCard({ job, onSave, onUnsave, onViewDetails, onApply 
           ) : (
             <button
               type="button"
+              disabled={Boolean(job.isApplied)}
               onClick={() => {
-                if (onApply) onApply(job);
+                if (onApply && !job.isApplied) onApply(job);
               }}
-              className={`glow-brand-button text-[11px] py-1.5 px-3.5 flex items-center gap-1 font-semibold rounded-lg ${
-                job.isApplied ? 'bg-powder-blue/20 border-powder-blue/40 text-powder-blue' : ''
+              className={`glow-brand-button text-[11px] py-1.5 px-3.5 flex items-center gap-1 font-semibold rounded-lg disabled:opacity-75 ${
+                job.isApplied ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' : ''
               }`}
             >
               {job.isApplied ? 'APPLIED' : 'APPLY NOW'}

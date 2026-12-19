@@ -1,11 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const applicationController = require('../controllers/applicationController');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requireRole } = require('../middleware/authMiddleware');
 
-router.get('/', authMiddleware, applicationController.getApplications);
-router.post('/', authMiddleware, applicationController.createApplication);
-router.put('/:id', authMiddleware, applicationController.updateApplication);
-router.delete('/:id', authMiddleware, applicationController.deleteApplication);
+router.use(authMiddleware, requireRole('candidate'));
+
+router.get('/', applicationController.getApplications);
+router.post('/', applicationController.createApplication);
+router.put('/:id', applicationController.updateApplication);
+router.delete('/:id', applicationController.deleteApplication);
 
 module.exports = router;

@@ -1,16 +1,18 @@
 const express = require('express');
 const router = express.Router();
 const coachController = require('../controllers/coachController');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requireRole } = require('../middleware/authMiddleware');
 
-router.get('/sessions', authMiddleware, coachController.getSessions);
-router.post('/sessions', authMiddleware, coachController.createSession);
-router.get('/sessions/:sessionId/messages', authMiddleware, coachController.getSessionMessages);
-router.post('/sessions/:sessionId/messages', authMiddleware, coachController.createSessionMessage);
-router.delete('/sessions/:sessionId', authMiddleware, coachController.deleteSession);
+router.use(authMiddleware, requireRole('candidate'));
+
+router.get('/sessions', coachController.getSessions);
+router.post('/sessions', coachController.createSession);
+router.get('/sessions/:sessionId/messages', coachController.getSessionMessages);
+router.post('/sessions/:sessionId/messages', coachController.createSessionMessage);
+router.delete('/sessions/:sessionId', coachController.deleteSession);
 
 // Legacy fallback
-router.post('/chat', authMiddleware, coachController.chatWithCoach);
+router.post('/chat', coachController.chatWithCoach);
 
 module.exports = router;
 

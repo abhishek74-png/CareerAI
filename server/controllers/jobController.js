@@ -113,6 +113,7 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
   const nowMs = Date.now();
   const dbActiveJobs = (data || [])
     .filter((j) => {
+      if (j.is_published === false) return false;
       if (!j.expires_at) return true;
       const expMs = new Date(j.expires_at).getTime();
       return Number.isNaN(expMs) || expMs > nowMs;
@@ -120,11 +121,17 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
     .map((j) => {
       const sourceName = j.source || 'CareerAI Direct';
       const isImported = Boolean(j.external_id) || (sourceName !== 'CareerAI Direct' && sourceName !== 'Manual');
+      const indiaMeta = jobAggregatorService.detectIndiaMetadata(j.location, j.title, j.work_mode);
+      const category = j.category || jobAggregatorService.classifyJobCategory(j.title, j.required_skills, j.employment_type);
       return {
         ...j,
         source: sourceName,
         isImported,
         is_imported: isImported,
+        isIndia: indiaMeta.isIndia,
+        isRemoteIndia: indiaMeta.isRemoteIndia,
+        city: indiaMeta.city,
+        category,
         last_synced_at: j.last_synced_at || j.updated_at || j.created_at
       };
     });
@@ -177,15 +184,26 @@ async function fetchAvailableJobs(client = supabase, { includeExternal = true, f
   }
 
   combined.sort((a, b) => {
-    // Keep manually posted / featured admin jobs visible near top when recent, otherwise sort newest first
+    // India-first priority, with manual/direct Indian postings & newest listings at the top
+    const aIndia = a.isIndia ? 1 : 0;
+    const bIndia = b.isIndia ? 1 : 0;
+    if (bIndia !== aIndia) return bIndia - aIndia;
+    const aDirect = a.isImported ? 0 : 1;
+    const bDirect = b.isImported ? 0 : 1;
+    if (aIndia && bIndia && bDirect !== aDirect) return bDirect - aDirect;
     const aTime = new Date(a.posted_at || a.created_at || 0).getTime();
     const bTime = new Date(b.posted_at || b.created_at || 0).getTime();
     return bTime - aTime;
   });
 
+  const indiaCount = combined.filter((j) => j.isIndia).length;
+  const remoteIndiaCount = combined.filter((j) => j.isRemoteIndia).length;
+
   return {
     jobs: combined,
     dbCount: dbActiveJobs.length,
+    indiaCount,
+    remoteIndiaCount,
     sourcesSummary,
     lastSyncedAt
   };
@@ -201,11 +219,21 @@ function matchesExperienceFilter(job, filterValue) {
 
   if (jobExp.includes(target)) return true;
 
-  if (target === 'fresher' || target === 'fresher / intern' || target === 'internship') {
-    return /\bintern(ship)?\b|\bfresher\b|\btrainee\b|\b0-1\b|\bentry[\s-]?level\b|\bjunior\b/.test(combined);
+  if (target === 'fresher' || target === 'fresher / intern' || target === 'internship' || target === '0-1 years') {
+    return (
+      Boolean(job.isFresherFriendly) ||
+      /\bintern(ship)?\b|\bfresher\b|\btrainee\b|\b0-1\b|\bentry[\s-]?level\b|\bjunior\b|\b202[67]\s*(?:grad|graduate|batch)\b|\bnew grad\b/.test(combined)
+    );
   }
   if (target === '0-2 years' || target === 'entry-level') {
-    return /\b0-1\b|\b0-2\b|\b1-2\b|\bfresh|\bentry|\bintern|\bjunior\b/.test(combined);
+    return /\b0-1\b|\b0-2\b|\b1-2\b|\bfresh|\bentry|\bintern|\bjunior|\btrainee\b/.test(combined);
+  }
+  if (target === 'experienced') {
+    return (
+      !job.isFresherFriendly &&
+      !/\bintern(ship)?\b|\bfresher\b|\btrainee\b/.test(combined) &&
+      (/\bmid[\s-]?level\b|\bsenior\b|\blead\b|\bstaff\b|\bprincipal\b|\b2\+|\b3\+|\b4\+|\b5\+|\b2-5\b/.test(combined) || jobExp === 'not specified')
+    );
   }
   if (target === '1-3 years') {
     return /\b1-2\b|\b1-3\b|\b2-3\b|\b1\+\b|\b2\+\b|\bentry[\s-]?level\b|\bmid[\s-]?level\b/.test(combined);
@@ -217,6 +245,50 @@ function matchesExperienceFilter(job, filterValue) {
     return /\bsenior\b|\b5\+|\b6\+|\b7\+|\blead\b|\bstaff\b|\bprincipal\b/.test(combined);
   }
   return false;
+}
+
+function matchesCityFilter(job, cityFilter) {
+  if (!cityFilter || cityFilter === 'All') return true;
+  const target = String(cityFilter).toLowerCase().trim();
+  const loc = `${job.location || ''} ${job.city || ''}`.toLowerCase();
+
+  if (target === 'bengaluru' || target === 'bangalore') {
+    return /\bbengaluru\b|\bbangalore\b/.test(loc);
+  }
+  if (target === 'gurugram' || target === 'gurgaon') {
+    return /\bgurugram\b|\bgurgaon\b/.test(loc);
+  }
+  if (target === 'delhi ncr' || target === 'delhi') {
+    return /\bdelhi\b|\bncr\b|\bnoida\b|\bgurugram\b|\bgurgaon\b/.test(loc);
+  }
+  if (target === 'remote (india)' || target === 'remote india') {
+    return Boolean(job.isRemoteIndia);
+  }
+  return loc.includes(target);
+}
+
+function matchesCategoryFilter(job, categoryFilter) {
+  if (!categoryFilter || categoryFilter === 'All') return true;
+  const target = String(categoryFilter).toLowerCase().trim();
+  const jobCat = String(job.category || '').toLowerCase();
+  const title = String(job.title || '').toLowerCase();
+  const skills = (Array.isArray(job.required_skills) ? job.required_skills : []).map((s) => String(s).toLowerCase());
+
+  if (jobCat === target) return true;
+  if (target === 'react developer') return /\breact\b/.test(title) || skills.includes('react');
+  if (target === 'node.js developer') return /\bnode(\.?js)?\b/.test(title) || skills.includes('node.js');
+  if (target === 'mern stack developer') {
+    return /\bmern\b/.test(title) || (skills.includes('react') && skills.includes('node.js') && skills.includes('mongodb'));
+  }
+  if (target === 'software developer intern') return job.employment_type === 'Internship' || /\bintern\b|\btrainee\b/.test(title);
+  if (target === 'full stack developer') return /\bfull[\s-]?stack\b/.test(title) || jobCat.includes('full stack');
+  if (target === 'frontend developer') return /\bfront[\s-]?end\b|\bui\b/.test(title) || jobCat.includes('frontend');
+  if (target === 'backend developer') return /\bback[\s-]?end\b|\bserver\b/.test(title) || jobCat.includes('backend');
+  if (target === 'ai/ml engineer') return /\bai\b|\bml\b|\bmachine learning\b|\bllm\b|\bdata scientist\b/.test(title) || jobCat.includes('ai/ml');
+  if (target === 'data analyst') return /\bdata analyst\b|\bbusiness analyst\b|\banalytics\b/.test(title) || jobCat.includes('data analyst');
+  if (target === 'software engineer') return /\bsoftware\b|\bsde\b|\bdeveloper\b|\bengineer\b/.test(title);
+
+  return jobCat.includes(target) || title.includes(target);
 }
 
 function matchesSalaryFilter(job, salaryFilter) {
@@ -235,6 +307,9 @@ function matchesSalaryFilter(job, salaryFilter) {
 function applyJobFilters(jobs, query = {}) {
   const {
     search,
+    region,
+    city,
+    category,
     location,
     workMode,
     job_type,
@@ -248,6 +323,23 @@ function applyJobFilters(jobs, query = {}) {
   } = query;
   let results = [...jobs];
 
+  if (region && region !== 'All' && region !== 'all') {
+    const r = String(region).toLowerCase().trim();
+    if (r === 'india') {
+      results = results.filter((j) => Boolean(j.isIndia));
+    } else if (r === 'remote_india' || r === 'remote-india') {
+      results = results.filter((j) => Boolean(j.isRemoteIndia));
+    }
+  }
+
+  if (city && city !== 'All') {
+    results = results.filter((j) => matchesCityFilter(j, city));
+  }
+
+  if (category && category !== 'All') {
+    results = results.filter((j) => matchesCategoryFilter(j, category));
+  }
+
   if (search && String(search).trim()) {
     const q = String(search).toLowerCase().trim();
     results = results.filter((j) =>
@@ -255,6 +347,8 @@ function applyJobFilters(jobs, query = {}) {
       (j.company && j.company.toLowerCase().includes(q)) ||
       (j.company_name && j.company_name.toLowerCase().includes(q)) ||
       (j.location && j.location.toLowerCase().includes(q)) ||
+      (j.city && j.city.toLowerCase().includes(q)) ||
+      (j.category && j.category.toLowerCase().includes(q)) ||
       (j.source && j.source.toLowerCase().includes(q)) ||
       (j.description && j.description.toLowerCase().includes(q)) ||
       (Array.isArray(j.required_skills) && j.required_skills.some((s) => String(s).toLowerCase().includes(q))) ||
@@ -264,7 +358,8 @@ function applyJobFilters(jobs, query = {}) {
 
   const modeFilter = workMode || remote;
   if (modeFilter && modeFilter !== 'All') {
-    const targetMode = String(modeFilter).toLowerCase().trim();
+    const rawTarget = String(modeFilter).toLowerCase().trim();
+    const targetMode = rawTarget === 'work from home' || rawTarget === 'wfh' ? 'remote' : rawTarget;
     results = results.filter((j) => {
       if (j.work_mode && String(j.work_mode).toLowerCase() === targetMode) return true;
       if (typeof j.remote === 'boolean') {
@@ -290,7 +385,7 @@ function applyJobFilters(jobs, query = {}) {
 
   if (location && location !== 'All' && String(location).trim()) {
     const targetLoc = String(location).toLowerCase().trim();
-    results = results.filter((j) => j.location && j.location.toLowerCase().includes(targetLoc));
+    results = results.filter((j) => matchesCityFilter(j, targetLoc) || (j.location && j.location.toLowerCase().includes(targetLoc)));
   }
 
   if (salary && salary !== 'All') {
@@ -424,7 +519,7 @@ exports.getJobs = async (req, res, next) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 24));
 
-    const { jobs: allJobs, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
+    const { jobs: allJobs, indiaCount, remoteIndiaCount, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
       includeExternal: true,
       forceRefresh
     });
@@ -452,6 +547,8 @@ exports.getJobs = async (req, res, next) => {
     res.json({
       success: true,
       totalCount: allJobs.length,
+      indiaCount,
+      remoteIndiaCount,
       filteredCount: totalFiltered,
       count: processedJobs.length,
       page,
@@ -472,7 +569,7 @@ exports.getRecommendedJobs = async (req, res, next) => {
   try {
     const userClient = getClient(req);
     const candidateData = await getCandidateProfileData(req);
-    const { jobs: allJobs, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
+    const { jobs: allJobs, indiaCount, remoteIndiaCount, sourcesSummary, lastSyncedAt } = await fetchAvailableJobs(userClient, {
       includeExternal: true
     });
 
@@ -481,6 +578,8 @@ exports.getRecommendedJobs = async (req, res, next) => {
         success: true,
         hasResumeAnalysis: false,
         totalCount: allJobs.length,
+        indiaCount,
+        remoteIndiaCount,
         count: 0,
         sourcesSummary,
         lastSyncedAt,
@@ -508,6 +607,9 @@ exports.getRecommendedJobs = async (req, res, next) => {
     const sortedRecommendations = processedJobs.sort((a, b) => {
       const scoreDiff = (b.matchPercentage ?? 0) - (a.matchPercentage ?? 0);
       if (Math.abs(scoreDiff) > 2) return scoreDiff;
+      if (Boolean(a.isIndia) !== Boolean(b.isIndia)) {
+        return a.isIndia ? -1 : 1;
+      }
       if (prioritizeFresher && a.fresherFriendly !== b.fresherFriendly) {
         return a.fresherFriendly ? -1 : 1;
       }
@@ -515,6 +617,18 @@ exports.getRecommendedJobs = async (req, res, next) => {
     });
 
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 25));
+
+    res.json({
+      success: true,
+      hasResumeAnalysis: true,
+      totalCount: allJobs.length,
+      indiaCount,
+      remoteIndiaCount,
+      count: sortedRecommendations.length,
+      sourcesSummary,
+      lastSyncedAt,
+      recommendations: sortedRecommendations.slice(0, limit)
+    });
 
     res.json({
       success: true,

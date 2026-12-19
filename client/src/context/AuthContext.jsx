@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { supabase } from '../services/supabase';
+import api from '../services/api';
 
 const AuthContext = createContext();
 
@@ -8,7 +9,6 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Fetch initial session from Supabase
     const getInitialSession = async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession();
@@ -32,7 +32,6 @@ export const AuthProvider = ({ children }) => {
 
     getInitialSession();
 
-    // Listen to Supabase auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (session?.user) {
         if (session.access_token) {
@@ -52,11 +51,18 @@ export const AuthProvider = ({ children }) => {
     };
   }, []);
 
-  // Helper to load user profile from Supabase profiles table
+  const clearClientSession = async () => {
+    await supabase.auth.signOut().catch(() => {});
+    localStorage.removeItem('career_ai_active_user');
+    localStorage.removeItem('career_ai_token');
+    setUser(null);
+  };
+
+  // Load verified user profile strictly from public.profiles (never trusts user_metadata.role)
   const loadUserProfile = async (authUser) => {
     if (!authUser || !authUser.id) {
       setUser(null);
-      return;
+      return null;
     }
     try {
       let profile = null;
@@ -70,7 +76,6 @@ export const AuthProvider = ({ children }) => {
         if (!error && data) {
           profile = data;
         } else if (!error && !data) {
-          // Ensure authenticated new users always have a profiles row anchored to auth.uid()
           const fallbackName = authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'Candidate';
           const { data: createdProfile, error: createErr } = await supabase
             .from('profiles')
@@ -93,13 +98,19 @@ export const AuthProvider = ({ children }) => {
         console.warn('Supabase profiles query notice:', dbErr?.message || dbErr);
       }
 
+      if (profile?.is_active === false) {
+        await clearClientSession();
+        return { isInactive: true };
+      }
+
       const activeUser = {
         ...profile,
         id: profile?.id || authUser.id,
         user_id: authUser.id,
         email: authUser.email,
         full_name: profile?.full_name || authUser.user_metadata?.full_name || authUser.email?.split('@')[0] || 'User',
-        role: profile?.role || 'candidate',
+        role: profile?.role === 'admin' ? 'admin' : 'candidate',
+        is_active: profile?.is_active !== false,
         resume_score: profile?.resume_score || 0,
         experience_level: profile?.experience_level || 'Fresh Graduate',
         skills: profile?.preferred_technologies || []
@@ -107,16 +118,18 @@ export const AuthProvider = ({ children }) => {
 
       setUser(activeUser);
       localStorage.setItem('career_ai_active_user', JSON.stringify(activeUser));
+      return activeUser;
     } catch (err) {
       console.warn('Error loading user profile:', err);
+      return null;
     }
   };
 
-  // Login with Supabase Auth
-  const login = async (email, password) => {
+  // Sign In with strict role portal validation (supports optional admin invite redemption after email confirm)
+  const login = async (email, password, options = {}) => {
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email,
+        email: String(email || '').trim(),
         password
       });
 
@@ -129,8 +142,41 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (data?.user) {
-        await loadUserProfile(data.user);
-        return { success: true, user: data.user };
+        if (options.requiredRole === 'admin' && options.inviteCode && String(options.inviteCode).trim()) {
+          try {
+            await api.post('/auth/admin/redeem-invite', {
+              inviteCode: String(options.inviteCode).trim()
+            });
+          } catch (redeemErr) {
+            await clearClientSession();
+            return {
+              success: false,
+              error: redeemErr?.response?.data?.message || 'Invalid or expired administrator invitation code.'
+            };
+          }
+        }
+
+        const activeUser = await loadUserProfile(data.user);
+        if (activeUser?.isInactive) {
+          return {
+            success: false,
+            error: 'Your account has been deactivated by an administrator.'
+          };
+        }
+
+        const verifiedRole = activeUser?.role || 'candidate';
+        if (options.requiredRole && verifiedRole !== options.requiredRole) {
+          await clearClientSession();
+          return {
+            success: false,
+            error:
+              options.requiredRole === 'admin'
+                ? 'Access denied: Administrator privileges are required for the Admin Portal.'
+                : 'Administrator accounts cannot sign in to the Candidate Portal. Please use /admin/login.'
+          };
+        }
+
+        return { success: true, user: activeUser || data.user, role: verifiedRole };
       }
 
       return { success: false, error: 'Failed to authenticate user session.' };
@@ -140,15 +186,16 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Register with Supabase Auth (new accounts always default to candidate)
+  // Candidate-only registration (always assigns role='candidate')
   const register = async (email, password, full_name) => {
     try {
+      const cleanEmail = String(email || '').trim();
       const { data, error } = await supabase.auth.signUp({
-        email,
+        email: cleanEmail,
         password,
         options: {
           data: {
-            full_name
+            full_name: String(full_name || '').trim()
           }
         }
       });
@@ -164,8 +211,6 @@ export const AuthProvider = ({ children }) => {
         return { success: false, error: 'Registration did not return a valid user record.' };
       }
 
-      // If email confirmation is required, Supabase returns user without an active session.
-      // Do not attempt RLS-protected inserts or authenticate UI until session exists.
       if (!session) {
         return {
           success: true,
@@ -185,8 +230,8 @@ export const AuthProvider = ({ children }) => {
           .insert([
             {
               user_id: authUser.id,
-              full_name: full_name || email.split('@')[0],
-              email: email,
+              full_name: String(full_name || '').trim() || cleanEmail.split('@')[0],
+              email: cleanEmail,
               role: 'candidate'
             }
           ]);
@@ -197,11 +242,140 @@ export const AuthProvider = ({ children }) => {
         console.warn('Profile creation notice:', e);
       }
 
-      await loadUserProfile(authUser);
+      const activeUser = await loadUserProfile(authUser);
 
-      return { success: true, requiresEmailConfirmation: false, user: authUser };
+      return { success: true, requiresEmailConfirmation: false, user: activeUser || authUser, role: 'candidate' };
     } catch (err) {
       return { success: false, error: err.message || 'Registration failed.' };
+    }
+  };
+
+  // Invitation-gated Admin registration (pre-validates code on server before Auth signup)
+  const registerAdmin = async ({ email, password, fullName, inviteCode }) => {
+    try {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      const cleanCode = String(inviteCode || '').trim();
+      const cleanName = String(fullName || '').trim();
+
+      if (!cleanCode) {
+        return { success: false, error: 'An Administrator Invitation Code is required.' };
+      }
+
+      // 1. Validate invitation code BEFORE creating auth user
+      try {
+        const verifyRes = await api.post('/auth/admin/verify-invite', {
+          inviteCode: cleanCode,
+          email: cleanEmail
+        });
+        if (!verifyRes.data?.valid) {
+          return {
+            success: false,
+            error: verifyRes.data?.message || 'Invalid or expired administrator invitation code.'
+          };
+        }
+      } catch (verifyErr) {
+        return {
+          success: false,
+          error:
+            verifyErr?.response?.data?.message ||
+            'Administrator invitation verification failed. Unrestricted admin signup is not permitted.'
+        };
+      }
+
+      // 2. Create Supabase Auth account
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            full_name: cleanName
+          }
+        }
+      });
+
+      if (error) {
+        return { success: false, error: error.message || 'Admin registration failed.' };
+      }
+
+      const authUser = data?.user;
+      const session = data?.session;
+
+      if (!authUser) {
+        return { success: false, error: 'Admin registration did not return a valid user record.' };
+      }
+
+      if (!session) {
+        return {
+          success: true,
+          requiresEmailConfirmation: true,
+          message:
+            'Admin account created! Confirm your email address, then sign in at /admin/login with your invitation code to activate Administrator privileges.'
+        };
+      }
+
+      if (session.access_token) {
+        localStorage.setItem('career_ai_token', session.access_token);
+      }
+
+      // 3. Atomically redeem single-use invite code and authorize admin role in PostgreSQL
+      try {
+        await api.post('/auth/admin/redeem-invite', { inviteCode: cleanCode });
+      } catch (redeemErr) {
+        await clearClientSession();
+        return {
+          success: false,
+          error: redeemErr?.response?.data?.message || 'Failed to authorize Administrator privileges.'
+        };
+      }
+
+      const activeUser = await loadUserProfile(authUser);
+      if (activeUser?.role !== 'admin') {
+        await clearClientSession();
+        return {
+          success: false,
+          error: 'Account created, but administrator role verification did not succeed. Please contact an existing administrator.'
+        };
+      }
+
+      return { success: true, requiresEmailConfirmation: false, user: activeUser, role: 'admin' };
+    } catch (err) {
+      return { success: false, error: err.message || 'Admin registration failed.' };
+    }
+  };
+
+  // Password reset email via Supabase Auth
+  const requestPasswordReset = async (email, portal = 'candidate') => {
+    try {
+      const cleanEmail = String(email || '').trim();
+      if (!cleanEmail) {
+        return { success: false, error: 'Please enter your email address.' };
+      }
+
+      const redirectTo = `${window.location.origin}/reset-password?portal=${portal === 'admin' ? 'admin' : 'candidate'}`;
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
+      if (error) {
+        return { success: false, error: error.message || 'Failed to send password reset email.' };
+      }
+
+      return {
+        success: true,
+        message: 'If an account exists for that email, a password reset link has been sent.'
+      };
+    } catch (err) {
+      return { success: false, error: err.message || 'Password reset request failed.' };
+    }
+  };
+
+  // Update password during recovery flow
+  const updatePassword = async (newPassword) => {
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { success: false, error: error.message || 'Failed to update password.' };
+      }
+      return { success: true, message: 'Password updated successfully. You can now sign in.' };
+    } catch (err) {
+      return { success: false, error: err.message || 'Failed to update password.' };
     }
   };
 
@@ -224,7 +398,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const updateProfileState = (updatedFields) => {
-    setUser(prev => {
+    setUser((prev) => {
       const next = prev ? { ...prev, ...updatedFields } : null;
       if (next) {
         localStorage.setItem('career_ai_active_user', JSON.stringify(next));
@@ -234,11 +408,23 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, updateProfileState, fetchCurrentUser: loadUserProfile }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        login,
+        register,
+        registerAdmin,
+        requestPasswordReset,
+        updatePassword,
+        logout,
+        updateProfileState,
+        fetchCurrentUser: loadUserProfile
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 };
 
 export const useAuth = () => useContext(AuthContext);
-

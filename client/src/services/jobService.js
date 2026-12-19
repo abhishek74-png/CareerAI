@@ -94,6 +94,8 @@ export const jobService = {
           success: true,
           jobs: response.data.jobs || [],
           totalCount: response.data.totalCount ?? (response.data.jobs || []).length,
+          indiaCount: response.data.indiaCount ?? null,
+          remoteIndiaCount: response.data.remoteIndiaCount ?? null,
           filteredCount: response.data.filteredCount ?? response.data.count ?? (response.data.jobs || []).length,
           count: response.data.count ?? (response.data.jobs || []).length,
           page: response.data.page ?? 1,
@@ -168,6 +170,8 @@ export const jobService = {
           recommendations: response.data.recommendations || [],
           hasResumeAnalysis: Boolean(response.data.hasResumeAnalysis),
           totalCount: response.data.totalCount ?? 0,
+          indiaCount: response.data.indiaCount ?? null,
+          remoteIndiaCount: response.data.remoteIndiaCount ?? null,
           count: response.data.count ?? (response.data.recommendations || []).length,
           sourcesSummary: response.data.sourcesSummary || [],
           lastSyncedAt: response.data.lastSyncedAt || null

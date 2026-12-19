@@ -64,22 +64,23 @@ export const profileService = {
         .eq('user_id', userId)
         .maybeSingle();
 
+      const { role: _ignoredRole, is_active: _ignoredActive, id: _ignoredId, user_id: _ignoredUid, ...safeInput } = profileData || {};
       const payload = {
-        full_name: profileData.full_name,
-        email: profileData.email,
-        phone: profileData.phone,
-        location: profileData.location,
-        headline: profileData.headline || '',
-        bio: profileData.bio || '',
-        github_url: profileData.github_url || '',
-        linkedin_url: profileData.linkedin_url || '',
-        portfolio_url: profileData.portfolio_url || '',
-        preferred_roles: profileData.preferred_roles || [],
-        preferred_locations: profileData.preferred_locations || [],
-        work_preference: profileData.work_preference || 'Remote',
-        experience_level: profileData.experience_level || 'Fresh Graduate',
-        preferred_technologies: profileData.preferred_technologies || [],
-        profile_completion: profileData.profile_completion || 85,
+        full_name: safeInput.full_name,
+        email: safeInput.email,
+        phone: safeInput.phone,
+        location: safeInput.location,
+        headline: safeInput.headline || '',
+        bio: safeInput.bio || '',
+        github_url: safeInput.github_url || '',
+        linkedin_url: safeInput.linkedin_url || '',
+        portfolio_url: safeInput.portfolio_url || '',
+        preferred_roles: safeInput.preferred_roles || [],
+        preferred_locations: safeInput.preferred_locations || [],
+        work_preference: safeInput.work_preference || 'Remote',
+        experience_level: safeInput.experience_level || 'Fresh Graduate',
+        preferred_technologies: safeInput.preferred_technologies || [],
+        profile_completion: safeInput.profile_completion || 85,
         updated_at: new Date().toISOString()
       };
 
@@ -96,7 +97,7 @@ export const profileService = {
       } else {
         const { data, error } = await supabase
           .from('profiles')
-          .insert([{ user_id: userId, ...payload }])
+          .insert([{ user_id: userId, role: 'candidate', ...payload }])
           .select()
           .maybeSingle();
 

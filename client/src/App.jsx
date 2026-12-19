@@ -10,7 +10,10 @@ import DashboardLayout from './layouts/DashboardLayout';
 // Pages
 import LandingPage from './pages/LandingPage';
 import Login from './pages/Login';
+import AdminLogin from './pages/AdminLogin';
+import AdminRegister from './pages/AdminRegister';
 import Register from './pages/Register';
+import ResetPassword from './pages/ResetPassword';
 import Onboarding from './pages/Onboarding';
 import Dashboard from './pages/Dashboard';
 import ResumeAnalyzer from './pages/ResumeAnalyzer';
@@ -25,8 +28,8 @@ import Applications from './pages/Applications';
 import Profile from './pages/Profile';
 import AdminDashboard from './pages/AdminDashboard';
 
-// Protected Route Guard
-function ProtectedRoute() {
+// Candidate Only Route Guard (prevents admins from mixing into candidate tools)
+function CandidateRoute() {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -39,7 +42,11 @@ function ProtectedRoute() {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/candidate/login" replace />;
+  }
+
+  if (user.role === 'admin') {
+    return <Navigate to="/admin" replace />;
   }
 
   return <Outlet />;
@@ -59,7 +66,7 @@ function AdminRoute() {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/admin/login" replace />;
   }
 
   if (user.role !== 'admin') {
@@ -69,7 +76,7 @@ function AdminRoute() {
   return <Outlet />;
 }
 
-// Public Only Route Guard (for /login and /register)
+// Public Only Route Guard (for /login, /admin/login, and /register)
 function PublicOnlyRoute() {
   const { user, loading } = useAuth();
 
@@ -83,7 +90,7 @@ function PublicOnlyRoute() {
   }
 
   if (user) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={user.role === 'admin' ? '/admin' : '/dashboard'} replace />;
   }
 
   return <Outlet />;
@@ -100,20 +107,27 @@ export default function App() {
             <Route element={<MainLayout />}>
               <Route path="/" element={<LandingPage />} />
               
-              {/* Auth Routes (Redirect to /dashboard if already logged in) */}
+              {/* Auth Routes (Separate Candidate & Admin Authentication Experiences) */}
               <Route element={<PublicOnlyRoute />}>
-                <Route path="/login" element={<Login />} />
-                <Route path="/register" element={<Register />} />
+                <Route path="/candidate/login" element={<Login />} />
+                <Route path="/candidate/register" element={<Register />} />
+                <Route path="/admin/login" element={<AdminLogin />} />
+                <Route path="/admin/register" element={<AdminRegister />} />
+                <Route path="/login" element={<Navigate to="/candidate/login" replace />} />
+                <Route path="/register" element={<Navigate to="/candidate/register" replace />} />
               </Route>
 
-              {/* Onboarding guarded */}
-              <Route element={<ProtectedRoute />}>
+              {/* Password Recovery Callback Route */}
+              <Route path="/reset-password" element={<ResetPassword />} />
+
+              {/* Candidate Onboarding guarded */}
+              <Route element={<CandidateRoute />}>
                 <Route path="/onboarding" element={<Onboarding />} />
               </Route>
             </Route>
 
-            {/* Dashboard Protected Layout Routes */}
-            <Route element={<ProtectedRoute />}>
+            {/* Candidate Dashboard Protected Workspace Routes */}
+            <Route element={<CandidateRoute />}>
               <Route element={<DashboardLayout />}>
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/resume" element={<ResumeAnalyzer />} />
@@ -126,9 +140,20 @@ export default function App() {
                 <Route path="/interview/:id" element={<MockInterviewRoom />} />
                 <Route path="/applications" element={<Applications />} />
                 <Route path="/profile" element={<Profile />} />
-                <Route element={<AdminRoute />}>
-                  <Route path="/admin" element={<AdminDashboard />} />
-                </Route>
+              </Route>
+            </Route>
+
+            {/* Separate Admin Console Protected Routes */}
+            <Route element={<AdminRoute />}>
+              <Route element={<DashboardLayout />}>
+                <Route path="/admin" element={<AdminDashboard />} />
+                <Route path="/admin/analytics" element={<AdminDashboard defaultTab="analytics" />} />
+                <Route path="/admin/applications" element={<AdminDashboard defaultTab="applications" />} />
+                <Route path="/admin/interviews" element={<AdminDashboard defaultTab="interviews" />} />
+                <Route path="/admin/candidates" element={<AdminDashboard defaultTab="users" />} />
+                <Route path="/admin/jobs" element={<AdminDashboard defaultTab="jobs" />} />
+                <Route path="/admin/taxonomy" element={<AdminDashboard defaultTab="taxonomy" />} />
+                <Route path="/admin/content" element={<AdminDashboard defaultTab="content" />} />
               </Route>
             </Route>
 

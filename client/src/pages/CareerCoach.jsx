@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
-import { MessageSquare, Send, Sparkles, User, Bot, RefreshCw, Plus, Trash2, Clock } from 'lucide-react';
+import CoachMessageRenderer from '../components/CoachMessageRenderer';
+import { MessageSquare, Send, Sparkles, User, Bot, RefreshCw, Plus, Trash2, Clock, AlertCircle } from 'lucide-react';
 
 export default function CareerCoach() {
   const { user } = useAuth();
@@ -15,10 +16,11 @@ export default function CareerCoach() {
   const messagesEndRef = useRef(null);
 
   const suggestedPrompts = [
-    "Which career role matches me best?",
-    "What skills should I learn next?",
-    "How can I improve my resume ATS score?",
-    "How should I prepare for a Full Stack Developer interview?"
+    "How can I improve my resume and ATS score based on my profile?",
+    "Which fresher jobs in India fit me best and what skills am I missing?",
+    "Build a step-by-step MERN stack learning plan tailored to my background.",
+    "How should I prepare for technical and behavioral developer interviews?",
+    "Create a 12-week career roadmap comparing my best target roles."
   ];
 
   // Load chat sessions on mount
@@ -40,6 +42,22 @@ export default function CareerCoach() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
 
+  const buildWelcomeMessage = (sessionId) => {
+    const firstName = user?.full_name?.split(' ')[0] || 'there';
+    const userSkills = Array.isArray(user?.skills) ? user.skills.filter(Boolean).slice(0, 5) : [];
+    const skillsNote =
+      userSkills.length > 0
+        ? `Recorded profile skills: **${userSkills.join(', ')}**.`
+        : 'No skills are recorded in your profile yet — if you have not uploaded and analyzed your resume, I will tell you what is missing and guide you with transparent next steps.';
+
+    return {
+      id: 'welcome-' + sessionId,
+      sender: 'ai',
+      message: `### AI Career Coach Ready\n\nHello ${firstName}! Ask about resume improvement, fresher jobs in India, MERN stack learning, interview preparation, or career planning.\n\n${skillsNote}`,
+      created_at: new Date().toISOString()
+    };
+  };
+
   const fetchSessions = async () => {
     setLoadingSessions(true);
     try {
@@ -50,13 +68,20 @@ export default function CareerCoach() {
         if (fetchedSessions.length > 0) {
           setActiveSessionId(fetchedSessions[0].id);
         } else {
-          // Auto-create initial session if user has none
           await handleCreateSession('Career Guidance');
         }
       }
     } catch (err) {
-      console.warn('Notice loading chat sessions:', err);
-      await handleCreateSession('Career Guidance');
+      console.error('Error loading chat sessions:', err);
+      setMessages([
+        {
+          id: 'err-sessions-' + Date.now(),
+          sender: 'error',
+          retryAction: 'sessions',
+          message: err?.response?.data?.message || 'Unable to load your Career Coach conversations. Please retry.',
+          created_at: new Date().toISOString()
+        }
+      ]);
     } finally {
       setLoadingSessions(false);
     }
@@ -69,20 +94,21 @@ export default function CareerCoach() {
       if (res.data.success) {
         let fetchedMsgs = res.data.messages || [];
         if (fetchedMsgs.length === 0) {
-          // Welcome message if session has no messages
-          fetchedMsgs = [
-            {
-              id: 'welcome-' + sessionId,
-              sender: 'ai',
-              message: `Hello ${user?.full_name?.split(' ')[0] || 'there'}! I am your AI Career Coach. I've loaded your candidate profile specifications, verified skills (${user?.skills?.slice(0, 4).join(', ') || 'React, Node.js, JavaScript'}), and resume score. How can I assist your career progression today?`,
-              created_at: new Date().toISOString()
-            }
-          ];
+          fetchedMsgs = [buildWelcomeMessage(sessionId)];
         }
         setMessages(fetchedMsgs);
       }
     } catch (err) {
-      console.warn('Notice loading session messages:', err);
+      console.error('Error loading session messages:', err);
+      setMessages([
+        {
+          id: 'err-load-' + sessionId,
+          sender: 'error',
+          retrySessionId: sessionId,
+          message: err?.response?.data?.message || 'Failed to load messages for this conversation.',
+          created_at: new Date().toISOString()
+        }
+      ]);
     } finally {
       setLoadingMessages(false);
     }
@@ -96,17 +122,20 @@ export default function CareerCoach() {
         const newSession = res.data.session;
         setSessions(prev => [newSession, ...prev]);
         setActiveSessionId(newSession.id);
-        setMessages([
-          {
-            id: 'welcome-' + newSession.id,
-            sender: 'ai',
-            message: `Hello ${user?.full_name?.split(' ')[0] || 'there'}! I am your AI Career Coach. How can I help guide your career path today?`,
-            created_at: new Date().toISOString()
-          }
-        ]);
+        setMessages([buildWelcomeMessage(newSession.id)]);
       }
     } catch (err) {
       console.error('Error creating new chat session:', err);
+      setMessages(prev => [
+        ...prev.filter(m => m.sender !== 'error'),
+        {
+          id: 'err-create-' + Date.now(),
+          sender: 'error',
+          retryAction: 'sessions',
+          message: err?.response?.data?.message || 'Could not start a new chat session. Please retry.',
+          created_at: new Date().toISOString()
+        }
+      ]);
     }
   };
 
@@ -129,35 +158,41 @@ export default function CareerCoach() {
     }
   };
 
-  const handleSend = async (textToSend) => {
+  const handleSend = async (textToSend, retryErrorId = null) => {
     const text = textToSend || inputMsg;
     if (!text.trim() || sending) return;
 
-    let targetSessionId = activeSessionId;
-    if (!targetSessionId) {
-      const res = await api.post('/career-coach/sessions', { title: text.trim().substring(0, 30) });
-      if (res.data?.success && res.data?.session) {
-        targetSessionId = res.data.session.id;
-        setSessions(prev => [res.data.session, ...prev]);
-        setActiveSessionId(targetSessionId);
-      } else {
-        return;
-      }
-    }
-
+    const cleanText = text.trim();
     const tempUserMsg = {
       id: 'temp-msg-' + Date.now(),
       sender: 'user',
-      message: text.trim(),
+      message: cleanText,
       created_at: new Date().toISOString()
     };
 
-    setMessages(prev => [...prev, tempUserMsg]);
-    setInputMsg('');
+    setMessages(prev => [
+      ...prev.filter(m => m.id !== retryErrorId && m.sender !== 'error'),
+      tempUserMsg
+    ]);
+    if (!textToSend) {
+      setInputMsg('');
+    }
     setSending(true);
 
     try {
-      const res = await api.post(`/career-coach/sessions/${targetSessionId}/messages`, { message: text.trim() });
+      let targetSessionId = activeSessionId;
+      if (!targetSessionId) {
+        const res = await api.post('/career-coach/sessions', { title: cleanText.substring(0, 30) });
+        if (res.data?.success && res.data?.session) {
+          targetSessionId = res.data.session.id;
+          setSessions(prev => [res.data.session, ...prev]);
+          setActiveSessionId(targetSessionId);
+        } else {
+          throw new Error('Could not initialize a chat session.');
+        }
+      }
+
+      const res = await api.post(`/career-coach/sessions/${targetSessionId}/messages`, { message: cleanText });
       if (res.data.success && res.data.reply) {
         setMessages(prev => {
           const filtered = prev.filter(m => m.id !== tempUserMsg.id);
@@ -170,15 +205,22 @@ export default function CareerCoach() {
         if (sRes.data?.success) {
           setSessions(sRes.data.sessions || []);
         }
+      } else {
+        throw new Error(res.data?.message || 'Incomplete response received from AI Career Coach.');
       }
     } catch (err) {
       console.error('Error sending chat message:', err);
+      const errMessage =
+        err?.response?.data?.message ||
+        err?.message ||
+        'AI Career Coach could not generate a response right now. Please try again.';
       setMessages(prev => [
-        ...prev,
+        ...prev.filter(m => m.id !== tempUserMsg.id),
         {
           id: 'err-msg-' + Date.now(),
-          sender: 'ai',
-          message: "Focusing on building practical full-stack projects using React and Node.js will significantly elevate your candidate profile for technical interview rounds!",
+          sender: 'error',
+          failedText: cleanText,
+          message: errMessage,
           created_at: new Date().toISOString()
         }
       ]);
@@ -295,6 +337,35 @@ export default function CareerCoach() {
               </div>
             ) : (
               messages.map((msg) => {
+                if (msg.sender === 'error') {
+                  return (
+                    <div key={msg.id} className="flex items-start gap-3">
+                      <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-red-500/15 text-red-500 border border-red-500/30">
+                        <AlertCircle className="w-4 h-4" />
+                      </div>
+                      <div className="p-4 rounded-2xl max-w-2xl text-xs leading-relaxed border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300 space-y-2.5">
+                        <p className="font-semibold">{msg.message}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (msg.retryAction === 'sessions') {
+                              fetchSessions();
+                            } else if (msg.retrySessionId) {
+                              fetchMessages(msg.retrySessionId);
+                            } else if (msg.failedText) {
+                              handleSend(msg.failedText, msg.id);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500 text-white hover:bg-red-600 font-bold text-[11px] transition"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Retry</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const isUser = msg.sender === 'user';
                 return (
                   <div key={msg.id} className={`flex items-start gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
@@ -306,12 +377,12 @@ export default function CareerCoach() {
                       {isUser ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4 text-brand-400" />}
                     </div>
 
-                    <div className={`p-4 rounded-2xl max-w-lg text-xs leading-relaxed font-medium ${
+                    <div className={`p-4 rounded-2xl text-xs leading-relaxed font-medium ${
                       isUser
-                        ? 'bg-brand-500 text-white shadow-md'
-                        : 'glass-panel text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-white/10 shadow-sm whitespace-pre-wrap'
+                        ? 'max-w-lg bg-brand-500 text-white shadow-md whitespace-pre-wrap'
+                        : 'max-w-2xl w-full glass-panel text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-white/10 shadow-sm'
                     }`}>
-                      {msg.message}
+                      {isUser ? msg.message : <CoachMessageRenderer message={msg.message} metadata={msg.metadata} />}
                     </div>
                   </div>
                 );

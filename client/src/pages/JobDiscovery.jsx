@@ -5,6 +5,7 @@ import { jobService } from '../services/jobService';
 import api from '../services/api';
 import JobCard from '../components/JobCard';
 import SkillBadge from '../components/SkillBadge';
+import JobApplicationModal from '../components/jobs/JobApplicationModal';
 import {
   Briefcase,
   Search,
@@ -31,8 +32,12 @@ export default function JobDiscovery() {
   const [hasResumeAnalysis, setHasResumeAnalysis] = useState(false);
   const [totalJobsCount, setTotalJobsCount] = useState(null);
 
-  // Search & Filter State
+  // Search & Filter State (India-First)
   const [search, setSearch] = useState('');
+  const [regionFilter, setRegionFilter] = useState('All'); // 'All' (India first), 'india', 'remote_india'
+  const [cityFilter, setCityFilter] = useState('All');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [skillFilter, setSkillFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
   const [workMode, setWorkMode] = useState('All');
   const [experienceLevel, setExperienceLevel] = useState('All');
@@ -42,9 +47,11 @@ export default function JobDiscovery() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [filteredCount, setFilteredCount] = useState(null);
+  const [indiaJobsCount, setIndiaJobsCount] = useState(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [sourcesSummary, setSourcesSummary] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
+  const [applyingJob, setApplyingJob] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const requestSeqRef = useRef(0);
@@ -53,13 +60,17 @@ export default function JobDiscovery() {
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchJobData(1, false);
-    }, (search || locationFilter) ? 250 : 0);
+    }, (search || locationFilter || skillFilter) ? 250 : 0);
 
     return () => clearTimeout(timer);
-  }, [search, locationFilter, workMode, experienceLevel, employmentType, salaryFilter, activeTab, activeUserId]);
+  }, [search, regionFilter, cityFilter, categoryFilter, skillFilter, locationFilter, workMode, experienceLevel, employmentType, salaryFilter, activeTab, activeUserId]);
 
   const buildActiveFilters = (pageNum = 1) => ({
     search: search.trim() || undefined,
+    region: regionFilter !== 'All' ? regionFilter : undefined,
+    city: cityFilter !== 'All' ? cityFilter : undefined,
+    category: categoryFilter !== 'All' ? categoryFilter : undefined,
+    skill: skillFilter.trim() || undefined,
     location: locationFilter.trim() || undefined,
     workMode: workMode !== 'All' ? workMode : undefined,
     experience: experienceLevel !== 'All' ? experienceLevel : undefined,
@@ -99,6 +110,7 @@ export default function JobDiscovery() {
       } else if (activeTab === 'recommended') {
         setHasResumeAnalysis(Boolean(mainRes.hasResumeAnalysis));
         setTotalJobsCount(mainRes.totalCount ?? null);
+        setIndiaJobsCount(mainRes.indiaCount ?? null);
         setFilteredCount(mainRes.count ?? (mainRes.recommendations || []).length);
         setHasMore(false);
         setSourcesSummary(mainRes.sourcesSummary || []);
@@ -110,6 +122,7 @@ export default function JobDiscovery() {
         }
         const incoming = mainRes.jobs || [];
         setTotalJobsCount(mainRes.totalCount ?? incoming.length);
+        setIndiaJobsCount(mainRes.indiaCount ?? null);
         setFilteredCount(mainRes.filteredCount ?? mainRes.count ?? incoming.length);
         setHasMore(Boolean(mainRes.hasMore));
         setPage(mainRes.page ?? targetPage);
@@ -194,7 +207,13 @@ export default function JobDiscovery() {
   };
 
   const handleApplyJob = async (job) => {
-    if (!job) return;
+    if (!job || job.isApplied) return;
+    const isImported = Boolean(job.isImported || job.is_imported || (job.source && job.source !== 'CareerAI Direct' && job.source !== 'Manual'));
+    if (!isImported) {
+      setApplyingJob(job);
+      return;
+    }
+
     try {
       await api.post('/applications', {
         job_id: job.id,
@@ -219,6 +238,10 @@ export default function JobDiscovery() {
 
   const handleClearFilters = () => {
     setSearch('');
+    setRegionFilter('All');
+    setCityFilter('All');
+    setCategoryFilter('All');
+    setSkillFilter('');
     setLocationFilter('');
     setWorkMode('All');
     setExperienceLevel('All');
@@ -228,6 +251,10 @@ export default function JobDiscovery() {
 
   const hasActiveFilters = Boolean(
     search.trim() ||
+    regionFilter !== 'All' ||
+    cityFilter !== 'All' ||
+    categoryFilter !== 'All' ||
+    skillFilter.trim() ||
     locationFilter.trim() ||
     workMode !== 'All' ||
     experienceLevel !== 'All' ||
@@ -357,109 +384,191 @@ export default function JobDiscovery() {
       {/* SEARCH & MULTI-FILTER CONTROL BAR */}
       <div className="glass-card p-4 rounded-2xl space-y-3 border border-powder-blue/20">
 
-        <div className="flex flex-col md:flex-row gap-3 items-center justify-between">
-          {/* Search Input */}
-          <div className="relative w-full md:flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-            <input
-              type="text"
-              placeholder="Search role, skill, company (e.g. React, Full Stack, Node)..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="input-field input-field-with-icon pl-11 text-xs font-medium w-full"
-            />
+        {/* Region Priority Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-powder-blue/10">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Region:</span>
+            {[
+              { id: 'All', label: 'All (India Prioritized)' },
+              { id: 'india', label: indiaJobsCount !== null ? `India Only (${indiaJobsCount})` : 'India Only' },
+              { id: 'remote_india', label: 'Remote (India) / WFH' }
+            ].map((reg) => (
+              <button
+                key={reg.id}
+                type="button"
+                onClick={() => setRegionFilter(reg.id)}
+                className={`px-3 py-1 text-xs font-bold uppercase tracking-wider rounded-lg border transition-all ${
+                  regionFilter === reg.id
+                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {reg.label}
+              </button>
+            ))}
           </div>
-
-          {/* Location Input */}
-          <div className="relative w-full md:w-56">
-            <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-            <input
-              type="text"
-              placeholder="Location (e.g. India, Remote, USA)"
-              value={locationFilter}
-              onChange={(e) => setLocationFilter(e.target.value)}
-              className="input-field input-field-with-icon pl-11 text-xs font-medium w-full"
-            />
-          </div>
-
-          {/* Employment Type & Salary Selectors */}
-          <div className="flex items-center gap-2 w-full md:w-auto">
-            <select
-              value={employmentType}
-              onChange={(e) => setEmploymentType(e.target.value)}
-              className="input-field text-xs font-medium py-2.5 px-3"
-              aria-label="Employment Type"
-            >
-              <option value="All">All Types</option>
-              <option value="Full-time">Full-time</option>
-              <option value="Internship">Internship</option>
-              <option value="Contract">Contract</option>
-              <option value="Part-time">Part-time</option>
-            </select>
-
-            <select
-              value={salaryFilter}
-              onChange={(e) => setSalaryFilter(e.target.value)}
-              className="input-field text-xs font-medium py-2.5 px-3"
-              aria-label="Salary Filter"
-            >
-              <option value="All">Any Salary</option>
-              <option value="listed">Salary Disclosed</option>
-              <option value="50000">$50k+ / eq.</option>
-              <option value="100000">$100k+ / eq.</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Filter Chips Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Work Mode Filter */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Mode:</span>
-              {['All', 'Remote', 'Hybrid', 'Onsite'].map((mode) => (
-                <button
-                  key={mode}
-                  onClick={() => setWorkMode(mode)}
-                  className={`px-2.5 py-1 text-xs font-bold uppercase tracking-wider rounded-lg border transition-all ${
-                    workMode === mode
-                      ? 'bg-powder-blue/25 border-powder-blue/50 text-powder-blue'
-                      : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-
-            {/* Experience Filter */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Exp:</span>
-              {['All', 'Fresher', '0-2 years', '1-3 years', 'Senior'].map((exp) => (
-                <button
-                  key={exp}
-                  onClick={() => setExperienceLevel(exp)}
-                  className={`px-2.5 py-1 text-xs font-bold uppercase tracking-wider rounded-lg border transition-all ${
-                    experienceLevel === exp
-                      ? 'bg-powder-blue/25 border-powder-blue/50 text-powder-blue'
-                      : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {exp}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {hasActiveFilters && (
             <button
               type="button"
               onClick={handleClearFilters}
               className="text-[11px] font-bold uppercase tracking-wider text-warm-peach hover:underline"
             >
-              Reset Filters
+              Reset All Filters
             </button>
           )}
+        </div>
+
+        {/* Primary Search, City, Category & Skill Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+          {/* Search Input */}
+          <div className="relative lg:col-span-4">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search title or company (e.g. SDE, Razorpay)..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="input-field input-field-with-icon pl-10 h-10 text-xs font-medium w-full"
+            />
+          </div>
+
+          {/* City Selector */}
+          <div className="lg:col-span-3">
+            <select
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              className="input-field h-10 text-xs font-medium px-3 w-full"
+              aria-label="Indian City"
+            >
+              <option value="All">All Cities (India &amp; Global)</option>
+              <option value="Bengaluru">Bengaluru / Bangalore</option>
+              <option value="Hyderabad">Hyderabad</option>
+              <option value="Delhi NCR">Delhi NCR</option>
+              <option value="Noida">Noida</option>
+              <option value="Gurugram">Gurugram</option>
+              <option value="Pune">Pune</option>
+              <option value="Mumbai">Mumbai</option>
+              <option value="Chennai">Chennai</option>
+              <option value="Kolkata">Kolkata</option>
+              <option value="Remote (India)">Remote (India)</option>
+            </select>
+          </div>
+
+          {/* Job Category Selector */}
+          <div className="lg:col-span-3">
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="input-field h-10 text-xs font-medium px-3 w-full"
+              aria-label="Job Category"
+            >
+              <option value="All">All Job Categories</option>
+              <option value="Software Engineer">Software Engineer</option>
+              <option value="Full Stack Developer">Full Stack Developer</option>
+              <option value="Frontend Developer">Frontend Developer</option>
+              <option value="Backend Developer">Backend Developer</option>
+              <option value="React Developer">React Developer</option>
+              <option value="Node.js Developer">Node.js Developer</option>
+              <option value="MERN Stack Developer">MERN Stack Developer</option>
+              <option value="AI/ML Engineer">AI/ML Engineer</option>
+              <option value="Data Analyst">Data Analyst</option>
+              <option value="Software Developer Intern">Software Developer Intern</option>
+            </select>
+          </div>
+
+          {/* Skill Input */}
+          <div className="lg:col-span-2">
+            <input
+              type="text"
+              placeholder="Skill (React, Python...)"
+              value={skillFilter}
+              onChange={(e) => setSkillFilter(e.target.value)}
+              className="input-field h-10 text-xs font-medium px-3 w-full"
+            />
+          </div>
+        </div>
+
+        {/* Mode & Experience Pills Bar */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+          {/* Work Mode Filter */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Mode:</span>
+            {['All', 'Remote', 'Hybrid', 'Onsite'].map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setWorkMode(mode)}
+                className={`px-2.5 py-1 text-xs font-bold uppercase tracking-wider rounded-lg border transition-all ${
+                  workMode === mode
+                    ? 'bg-powder-blue/25 border-powder-blue/50 text-powder-blue'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+
+          {/* Experience Filter */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">Exp:</span>
+            {[
+              { id: 'All', label: 'All' },
+              { id: 'Fresher', label: 'Fresher / Intern' },
+              { id: '0-1 years', label: '0-1 yrs' },
+              { id: '0-2 years', label: '0-2 yrs' },
+              { id: 'Experienced', label: 'Experienced' }
+            ].map((exp) => (
+              <button
+                key={exp.id}
+                type="button"
+                onClick={() => setExperienceLevel(exp.id)}
+                className={`px-2.5 py-1 text-xs font-bold uppercase tracking-wider rounded-lg border transition-all ${
+                  experienceLevel === exp.id
+                    ? 'bg-powder-blue/25 border-powder-blue/50 text-powder-blue'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {exp.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Employment Type, Salary & Custom City Aligned Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <select
+            value={employmentType}
+            onChange={(e) => setEmploymentType(e.target.value)}
+            className="input-field h-10 text-xs font-medium px-3 w-full"
+            aria-label="Employment Type"
+          >
+            <option value="All">All Employment Types</option>
+            <option value="Full-time">Full-time</option>
+            <option value="Internship">Internship</option>
+            <option value="Contract">Contract</option>
+            <option value="Part-time">Part-time</option>
+          </select>
+
+          <select
+            value={salaryFilter}
+            onChange={(e) => setSalaryFilter(e.target.value)}
+            className="input-field h-10 text-xs font-medium px-3 w-full"
+            aria-label="Salary Filter"
+          >
+            <option value="All">Any Salary</option>
+            <option value="listed">Salary Disclosed</option>
+            <option value="50000">$50k+ / eq.</option>
+            <option value="100000">$100k+ / eq.</option>
+          </select>
+
+          <input
+            type="text"
+            placeholder="Other city or keyword..."
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value)}
+            className="input-field h-10 text-xs font-medium px-3 w-full"
+          />
         </div>
 
         {/* Live Source & Updated Info Strip */}
@@ -468,7 +577,7 @@ export default function JobDiscovery() {
             <span>
               Showing <strong className="text-slate-200">{jobs.length}</strong>
               {filteredCount !== null && filteredCount > jobs.length ? ` of ${filteredCount}` : ''}
-              {totalJobsCount !== null ? ` (${totalJobsCount} total active listings)` : ' listings'}
+              {totalJobsCount !== null ? ` (${totalJobsCount} total active • ${indiaJobsCount ?? 0} India)` : ' listings'}
             </span>
             <div className="flex flex-wrap items-center gap-2">
               {sourcesSummary
@@ -610,7 +719,13 @@ export default function JobDiscovery() {
                   {(selectedJob.posted_at || selectedJob.created_at) && (
                     <span className="flex items-center gap-1 text-slate-400">
                       <Calendar className="w-3.5 h-3.5 text-slate-400" />{' '}
-                      {new Date(selectedJob.posted_at || selectedJob.created_at).toLocaleDateString()}
+                      Posted {new Date(selectedJob.posted_at || selectedJob.created_at).toLocaleDateString()}
+                    </span>
+                  )}
+                  {selectedJob.expires_at && !Number.isNaN(new Date(selectedJob.expires_at).getTime()) && (
+                    <span className="flex items-center gap-1 text-warm-peach">
+                      <Clock className="w-3.5 h-3.5 text-warm-peach" />{' '}
+                      Apply by {new Date(selectedJob.expires_at).toLocaleDateString()}
                     </span>
                   )}
                   <span className="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-[10px] font-bold uppercase text-slate-300">
@@ -650,7 +765,33 @@ export default function JobDiscovery() {
             {selectedJob.description && (
               <div className="space-y-2">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">JOB DESCRIPTION</h4>
-                <p className="text-xs font-medium text-slate-300 leading-relaxed">{selectedJob.description}</p>
+                <p className="text-xs font-medium text-slate-300 leading-relaxed whitespace-pre-wrap">{selectedJob.description}</p>
+              </div>
+            )}
+
+            {/* Key Responsibilities */}
+            {selectedJob.responsibilities && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">KEY RESPONSIBILITIES</h4>
+                <p className="text-xs font-medium text-slate-300 leading-relaxed whitespace-pre-wrap">{selectedJob.responsibilities}</p>
+              </div>
+            )}
+
+            {/* Minimum Experience & Education */}
+            {(selectedJob.experience_required || selectedJob.education_required) && (
+              <div className="grid sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-900/50 border border-white/10 text-xs">
+                {selectedJob.experience_required && (
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Minimum Experience</span>
+                    <span className="font-semibold text-white">{selectedJob.experience_required}</span>
+                  </div>
+                )}
+                {selectedJob.education_required && (
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Education Requirement</span>
+                    <span className="font-semibold text-white">{selectedJob.education_required}</span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -731,7 +872,7 @@ export default function JobDiscovery() {
                 <button onClick={() => setSelectedJob(null)} className="pill-border-button text-xs py-2 px-4 rounded-xl font-bold">
                   CLOSE
                 </button>
-                {/^https?:\/\//i.test(String(selectedJob.application_url || '').trim()) ? (
+                {(selectedJob.isImported || selectedJob.is_imported) && /^https?:\/\//i.test(String(selectedJob.application_url || '').trim()) ? (
                   <a
                     href={selectedJob.application_url}
                     target="_blank"
@@ -746,8 +887,9 @@ export default function JobDiscovery() {
                 ) : (
                   <button
                     type="button"
+                    disabled={Boolean(selectedJob.isApplied)}
                     onClick={() => handleApplyJob(selectedJob)}
-                    className={`glow-brand-button text-xs py-2 px-5 rounded-xl font-bold flex items-center gap-1.5 ${
+                    className={`glow-brand-button text-xs py-2 px-5 rounded-xl font-bold flex items-center gap-1.5 disabled:opacity-75 ${
                       selectedJob.isApplied ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' : ''
                     }`}
                   >
@@ -759,6 +901,20 @@ export default function JobDiscovery() {
 
           </div>
         </div>
+      )}
+
+      {/* CANDIDATE JOB APPLICATION MODAL */}
+      {applyingJob && (
+        <JobApplicationModal
+          job={applyingJob}
+          onClose={() => setApplyingJob(null)}
+          onSubmitted={(jobId) => {
+            setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, isApplied: true } : j)));
+            if (selectedJob && selectedJob.id === jobId) {
+              setSelectedJob((prev) => ({ ...prev, isApplied: true }));
+            }
+          }}
+        />
       )}
 
     </div>

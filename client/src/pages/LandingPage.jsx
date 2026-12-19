@@ -74,7 +74,7 @@ export default function LandingPage() {
 
             {/* CTA Buttons */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 pt-2">
-              <Link to="/register" className="glow-brand-button text-sm py-3.5 px-6 rounded-full font-bold flex items-center justify-center gap-2">
+              <Link to="/candidate/register" className="glow-brand-button text-sm py-3.5 px-6 rounded-full font-bold flex items-center justify-center gap-2">
                 Analyze my profile <ArrowRight className="w-4 h-4" />
               </Link>
               <a href="#features" onClick={(e) => { e.preventDefault(); document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' }); }} className="pill-border-button text-sm py-3.5 px-6 rounded-full font-semibold flex items-center justify-center gap-2">
@@ -349,7 +349,7 @@ export default function LandingPage() {
             Stop sending generic applications. Unlock your personalized AI career copilot today.
           </p>
           <div className="pt-2">
-            <Link to="/register" className="glow-brand-button text-xs py-3.5 px-6 rounded-full font-bold inline-flex items-center gap-2">
+            <Link to="/candidate/register" className="glow-brand-button text-xs py-3.5 px-6 rounded-full font-bold inline-flex items-center gap-2">
               Analyze my profile <ArrowRight className="w-4 h-4" />
             </Link>
           </div>

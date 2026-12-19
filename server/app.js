@@ -14,6 +14,7 @@ const coachRoutes = require('./routes/coachRoutes');
 const interviewRoutes = require('./routes/interviewRoutes');
 const applicationRoutes = require('./routes/applicationRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const recruitmentRoutes = require('./routes/recruitmentRoutes');
 
 const app = express();
 
@@ -60,6 +61,7 @@ app.use('/api/career-coach', coachRoutes);
 app.use('/api/career-chat', coachRoutes);
 app.use('/api/interview', interviewRoutes);
 app.use('/api/applications', applicationRoutes);
+app.use('/api/recruitment', recruitmentRoutes);
 app.use('/api/admin', adminRoutes);
 
 const testRoutes = require('./routes/testRoutes');

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { createUserClient } = require('../config/supabaseUserClient');
 const { supabase } = require('../config/supabase');
 const env = require('../config/env');
@@ -67,9 +68,11 @@ function validateAndBuildJobPayloads(body = {}, userId = null, isUpdate = false)
 
   const work_mode = String(body.work_mode || body.remote || 'Remote').trim();
   const employment_type = String(body.employment_type || body.job_type || 'Full-time').trim();
+  const category = String(body.category || 'Engineering').trim() || 'Engineering';
   const experience_required = String(body.experience_required || body.experience_level || '0-2 years').trim();
   const salary_range = String(body.salary_range || '').trim() || null;
   const education_required = String(body.education_required || '').trim() || null;
+  const responsibilities = String(body.responsibilities || '').trim() || null;
   const company_logo = String(body.company_logo || '').trim() || null;
   const application_url = normalizeOptionalUrl(body.application_url);
 
@@ -80,7 +83,8 @@ function validateAndBuildJobPayloads(body = {}, userId = null, isUpdate = false)
     throw new Error('Expiry date must be later than the posted date.');
   }
 
-  const is_active = body.is_active !== undefined ? Boolean(body.is_active) : true;
+  const is_published = body.is_published !== undefined ? Boolean(body.is_published) : (body.is_active !== undefined ? Boolean(body.is_active) : true);
+  const is_active = body.is_active !== undefined ? Boolean(body.is_active) : is_published;
   const nowIso = new Date().toISOString();
 
   const basePayload = {
@@ -107,6 +111,9 @@ function validateAndBuildJobPayloads(body = {}, userId = null, isUpdate = false)
 
   const fullPayload = {
     ...basePayload,
+    category,
+    responsibilities,
+    is_published,
     ...(posted_at ? { posted_at } : {}),
     expires_at,
     ...(!isUpdate && userId ? { created_by: userId } : {})
@@ -155,21 +162,42 @@ exports.getAnalytics = async (req, res, next) => {
   try {
     const adminClient = getAdminClient(req);
 
-    const [profilesRes, analysesRes, jobsRes, applicationsRes, interviewsRes] = await Promise.allSettled([
-      adminClient.from('profiles').select('*', { count: 'exact', head: true }),
+    const [profilesRes, analysesRes, jobsRes, applicationsRes, interviewsRes, scheduledInterviewsRes] = await Promise.allSettled([
+      adminClient.from('profiles').select('id, role, is_active'),
       adminClient.from('resume_analysis').select('recommended_roles', { count: 'exact' }),
-      adminClient.from('jobs').select('id, is_active, expires_at, required_skills'),
-      adminClient.from('applications').select('*', { count: 'exact', head: true }),
-      adminClient.from('interview_sessions').select('*', { count: 'exact', head: true })
+      adminClient.from('jobs').select('id, title, company, location, category, work_mode, is_active, is_published, expires_at, required_skills'),
+      adminClient.from('applications').select('id, status, job_id, job_title, company, full_name, email, applied_at, applied_date, created_at').order('created_at', { ascending: false }),
+      adminClient.from('interview_sessions').select('*', { count: 'exact', head: true }),
+      adminClient.from('interviews').select('id, status, interview_date')
     ]);
 
-    const jobsList = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value?.data) ? jobsRes.value.data : [];
+    let profilesList = profilesRes.status === 'fulfilled' && Array.isArray(profilesRes.value?.data)
+      ? profilesRes.value.data
+      : [];
+
+    if (profilesRes.status === 'fulfilled' && profilesRes.value?.error && /is_active|column/i.test(profilesRes.value.error.message)) {
+      const retryProf = await adminClient.from('profiles').select('id, role');
+      if (Array.isArray(retryProf.data)) profilesList = retryProf.data;
+    }
+
+    const candidatesCount = profilesList.filter((p) => (p.role || 'candidate') !== 'admin').length;
+    const adminsCount = profilesList.filter((p) => p.role === 'admin').length;
+    const suspendedCount = profilesList.filter((p) => p.is_active === false).length;
+
+    let jobsList = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value?.data) ? jobsRes.value.data : [];
+    if (jobsRes.status === 'fulfilled' && jobsRes.value?.error && /category|is_published|column/i.test(jobsRes.value.error.message)) {
+      const retryJobs = await adminClient.from('jobs').select('id, title, company, location, work_mode, is_active, expires_at, required_skills');
+      if (Array.isArray(retryJobs.data)) jobsList = retryJobs.data;
+    }
+
     const nowMs = Date.now();
     const activeJobsCount = jobsList.filter(
-      (j) => j.is_active !== false && (!j.expires_at || new Date(j.expires_at).getTime() > nowMs)
+      (j) => j.is_active !== false && j.is_published !== false && (!j.expires_at || new Date(j.expires_at).getTime() > nowMs)
     ).length;
 
     const skillCounts = new Map();
+    const categoryCounts = new Map();
+    const locationCounts = new Map();
     jobsList.forEach((job) => {
       if (Array.isArray(job.required_skills)) {
         job.required_skills.forEach((skill) => {
@@ -177,6 +205,10 @@ exports.getAnalytics = async (req, res, next) => {
           if (clean) skillCounts.set(clean, (skillCounts.get(clean) || 0) + 1);
         });
       }
+      const cat = String(job.category || 'Engineering').trim();
+      categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+      const loc = String(job.location || '').trim();
+      if (loc) locationCounts.set(loc, (locationCounts.get(loc) || 0) + 1);
     });
 
     const topDemandedSkills = [...skillCounts.entries()]
@@ -208,15 +240,66 @@ exports.getAnalytics = async (req, res, next) => {
           }))
       : [];
 
+    // Application Statistics
+    const appsList =
+      applicationsRes.status === 'fulfilled' && Array.isArray(applicationsRes.value?.data)
+        ? applicationsRes.value.data
+        : [];
+    const statusMap = new Map();
+    const appliedRoleMap = new Map();
+    appsList.forEach((app) => {
+      const st = String(app.status || 'Applied').trim();
+      statusMap.set(st, (statusMap.get(st) || 0) + 1);
+      if (app.job_title) {
+        const key = `${app.job_title}${app.company ? ` @ ${app.company}` : ''}`;
+        appliedRoleMap.set(key, (appliedRoleMap.get(key) || 0) + 1);
+      }
+    });
+
+    const applicationStats = {
+      total: appsList.length,
+      byStatus: [...statusMap.entries()].map(([status, count]) => ({ status, count })),
+      topAppliedJobs: [...appliedRoleMap.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([label, count]) => ({ label, count }))
+    };
+
+    const scheduledList =
+      scheduledInterviewsRes.status === 'fulfilled' && Array.isArray(scheduledInterviewsRes.value?.data)
+        ? scheduledInterviewsRes.value.data
+        : [];
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const upcomingInterviewsCount = scheduledList.filter(
+      (i) => ['Scheduled', 'Rescheduled', 'Reschedule Requested'].includes(i.status) && (!i.interview_date || String(i.interview_date) >= todayStr)
+    ).length;
+    const pendingApplicationsCount = appsList.filter((a) =>
+      ['Applied', 'Under Review', 'AI Evaluated', 'Screening'].includes(a.status)
+    ).length;
+    const shortlistedCandidatesCount = appsList.filter((a) => a.status === 'Shortlisted').length;
+    const recentApplications = appsList.slice(0, 6);
+
     const analytics = {
-      totalUsers: profilesRes.status === 'fulfilled' ? profilesRes.value.count || 0 : 0,
+      totalUsers: candidatesCount || profilesList.length,
+      totalAccounts: profilesList.length,
+      candidatesCount,
+      adminsCount,
+      suspendedCount,
       resumesAnalyzed: analysesRes.status === 'fulfilled' ? analysesRes.value.count || analysesList.length : 0,
       totalJobs: jobsList.length,
       activeJobs: activeJobsCount,
-      applicationsSubmitted: applicationsRes.status === 'fulfilled' ? applicationsRes.value.count || 0 : 0,
+      inactiveJobs: Math.max(0, jobsList.length - activeJobsCount),
+      applicationsSubmitted: appsList.length,
+      pendingApplications: pendingApplicationsCount,
+      shortlistedCandidates: shortlistedCandidatesCount,
+      upcomingInterviews: upcomingInterviewsCount,
+      recentApplications,
       interviewsCompleted: interviewsRes.status === 'fulfilled' ? interviewsRes.value.count || 0 : 0,
       topDemandedSkills,
-      mostRecommendedRoles
+      mostRecommendedRoles,
+      applicationStats,
+      jobCategories: [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
+      topLocations: [...locationCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count }))
     };
 
     res.json({ success: true, analytics });
@@ -228,10 +311,306 @@ exports.getAnalytics = async (req, res, next) => {
 exports.getUsers = async (req, res, next) => {
   try {
     const adminClient = getAdminClient(req);
-    const { data, error } = await adminClient.from('profiles').select('*').order('created_at', { ascending: false }).limit(100);
-    if (error) throw error;
+    const { role, search } = req.query;
 
-    res.json({ success: true, count: data?.length || 0, users: data || [] });
+    const [profilesRes, resumesRes, appsRes] = await Promise.allSettled([
+      adminClient.from('profiles').select('*').order('created_at', { ascending: false }).limit(200),
+      adminClient.from('resumes').select('id, user_id, profile_id'),
+      adminClient.from('applications').select('id, user_id, profile_id, status')
+    ]);
+
+    if (profilesRes.status === 'rejected' || profilesRes.value?.error) {
+      throw profilesRes.reason || profilesRes.value.error;
+    }
+
+    const resumesList = resumesRes.status === 'fulfilled' && Array.isArray(resumesRes.value?.data) ? resumesRes.value.data : [];
+    const appsList = appsRes.status === 'fulfilled' && Array.isArray(appsRes.value?.data) ? appsRes.value.data : [];
+
+    let users = (profilesRes.value.data || []).map((u) => {
+      const resumesCount = resumesList.filter((r) => r.user_id === u.user_id || r.profile_id === u.id).length;
+      const applicationsCount = appsList.filter((a) => a.user_id === u.user_id || a.profile_id === u.id).length;
+      return {
+        ...u,
+        role: u.role || 'candidate',
+        is_active: u.is_active !== false,
+        resumesCount,
+        applicationsCount
+      };
+    });
+
+    if (role && role !== 'all') {
+      users = users.filter((u) => (u.role || 'candidate').toLowerCase() === String(role).toLowerCase());
+    }
+
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      users = users.filter(
+        (u) =>
+          (u.full_name && u.full_name.toLowerCase().includes(q)) ||
+          (u.email && u.email.toLowerCase().includes(q)) ||
+          (u.location && u.location.toLowerCase().includes(q))
+      );
+    }
+
+    res.json({ success: true, count: users.length, users });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.toggleCandidateStatus = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { is_active } = req.body;
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'is_active boolean flag is required.' });
+    }
+
+    const adminClient = getAdminClient(req);
+    const { data: target, error: findErr } = await adminClient
+      .from('profiles')
+      .select('id, user_id, role, full_name')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (findErr) throw findErr;
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'User profile not found.' });
+    }
+    if (target.user_id === req.user.id || target.role === 'admin') {
+      return res.status(400).json({ success: false, message: 'Administrator accounts cannot be suspended from this panel.' });
+    }
+
+    const { data, error } = await adminClient
+      .from('profiles')
+      .update({ is_active, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      if (/is_active|column/i.test(error.message)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please run Migration 17 (17_role_separation_and_admin_rls.sql) to enable candidate account activation toggling.'
+        });
+      }
+      return res.status(400).json({ success: false, message: error.message || 'Failed to update candidate status.' });
+    }
+
+    res.json({
+      success: true,
+      message: is_active ? 'Candidate account activated.' : 'Candidate account suspended.',
+      user: data
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.getPlatformContent = async (req, res, next) => {
+  try {
+    const adminClient = getAdminClient(req);
+    const [rolesRes, skillsRes, jobsRes] = await Promise.allSettled([
+      adminClient.from('career_roles').select('*').order('title', { ascending: true }),
+      adminClient.from('skills').select('*').order('name', { ascending: true }),
+      adminClient.from('jobs').select('id, category, location, work_mode, is_active')
+    ]);
+
+    const careerRoles = rolesRes.status === 'fulfilled' && Array.isArray(rolesRes.value?.data) ? rolesRes.value.data : [];
+    const skills = skillsRes.status === 'fulfilled' && Array.isArray(skillsRes.value?.data) ? skillsRes.value.data : [];
+
+    let jobsList = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value?.data) ? jobsRes.value.data : [];
+    if (jobsRes.status === 'fulfilled' && jobsRes.value?.error && /category|column/i.test(jobsRes.value.error.message)) {
+      const retryJobs = await adminClient.from('jobs').select('id, location, work_mode, is_active');
+      if (Array.isArray(retryJobs.data)) jobsList = retryJobs.data;
+    }
+
+    const catCounts = new Map();
+    const locCounts = new Map();
+    jobsList.forEach((j) => {
+      const cat = String(j.category || 'Engineering').trim();
+      catCounts.set(cat, (catCounts.get(cat) || 0) + 1);
+      const loc = String(j.location || '').trim();
+      if (loc) locCounts.set(loc, (locCounts.get(loc) || 0) + 1);
+    });
+
+    res.json({
+      success: true,
+      careerRoles,
+      skills,
+      jobCategories: [...catCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
+      jobLocations: [...locCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }))
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.createCareerRole = async (req, res, next) => {
+  try {
+    const adminClient = getAdminClient(req);
+    const { title, category, description, avg_salary, growth_rate, required_skills, recommended_projects } = req.body || {};
+    if (!title || !category) {
+      return res.status(400).json({ success: false, message: 'Role title and category are required.' });
+    }
+    const reqSkills = normalizeSkillsList(required_skills);
+    if (reqSkills.length === 0) {
+      return res.status(400).json({ success: false, message: 'At least one required skill is needed.' });
+    }
+    const recProjects = Array.isArray(recommended_projects)
+      ? recommended_projects.map((p) => String(p || '').trim()).filter(Boolean)
+      : String(recommended_projects || '').split('\n').map((p) => p.trim()).filter(Boolean);
+
+    const { data, error } = await adminClient
+      .from('career_roles')
+      .insert([{
+        title: String(title).trim(),
+        category: String(category).trim(),
+        description: String(description || '').trim() || null,
+        avg_salary: String(avg_salary || '').trim() || null,
+        growth_rate: String(growth_rate || '').trim() || null,
+        required_skills: reqSkills,
+        recommended_projects: recProjects
+      }])
+      .select()
+      .single();
+
+    if (error) {
+      return res.status(error.code === '23505' ? 409 : 400).json({ success: false, message: error.message });
+    }
+    res.status(201).json({ success: true, message: 'Career role track created.', careerRole: data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.updateCareerRole = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const adminClient = getAdminClient(req);
+    const { title, category, description, avg_salary, growth_rate, required_skills, recommended_projects } = req.body || {};
+    if (!title || !category) {
+      return res.status(400).json({ success: false, message: 'Role title and category are required.' });
+    }
+    const reqSkills = normalizeSkillsList(required_skills);
+    const recProjects = Array.isArray(recommended_projects)
+      ? recommended_projects.map((p) => String(p || '').trim()).filter(Boolean)
+      : String(recommended_projects || '').split('\n').map((p) => p.trim()).filter(Boolean);
+
+    const { data, error } = await adminClient
+      .from('career_roles')
+      .update({
+        title: String(title).trim(),
+        category: String(category).trim(),
+        description: String(description || '').trim() || null,
+        avg_salary: String(avg_salary || '').trim() || null,
+        growth_rate: String(growth_rate || '').trim() || null,
+        required_skills: reqSkills,
+        recommended_projects: recProjects
+      })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    res.json({ success: true, message: 'Career role track updated.', careerRole: data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.deleteCareerRole = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const adminClient = getAdminClient(req);
+    const { error } = await adminClient.from('career_roles').delete().eq('id', id);
+    if (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    res.json({ success: true, message: 'Career role track deleted.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.createSkill = async (req, res, next) => {
+  try {
+    const adminClient = getAdminClient(req);
+    const { name, category = 'Technical', demand_level = 'High' } = req.body || {};
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: 'Skill name is required.' });
+    }
+    const { data, error } = await adminClient
+      .from('skills')
+      .insert([{
+        name: String(name).trim(),
+        category: String(category).trim() || 'Technical',
+        demand_level: String(demand_level).trim() || 'High'
+      }])
+      .select()
+      .single();
+
+    if (error) {
+      return res.status(error.code === '23505' ? 409 : 400).json({ success: false, message: error.message });
+    }
+    res.status(201).json({ success: true, message: 'Skill added to catalog.', skill: data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.deleteSkill = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const adminClient = getAdminClient(req);
+    const { error } = await adminClient.from('skills').delete().eq('id', id);
+    if (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    res.json({ success: true, message: 'Skill deleted from catalog.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.renameJobTaxonomy = async (req, res, next) => {
+  try {
+    const adminClient = getAdminClient(req);
+    const { type, fromValue, toValue } = req.body || {};
+    if (!['category', 'location'].includes(type)) {
+      return res.status(400).json({ success: false, message: 'Taxonomy type must be "category" or "location".' });
+    }
+    const fromTrim = String(fromValue || '').trim();
+    const toTrim = String(toValue || '').trim();
+    if (!fromTrim || !toTrim) {
+      return res.status(400).json({ success: false, message: 'Both current value and new value are required.' });
+    }
+
+    const updatePayload = { [type]: toTrim, updated_at: new Date().toISOString() };
+    const { data, error } = await adminClient
+      .from('jobs')
+      .update(updatePayload)
+      .ilike(type, fromTrim)
+      .select('id');
+
+    if (error) {
+      if (type === 'category' && /category|column/i.test(error.message)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please run Migration 17 (17_role_separation_and_admin_rls.sql) to store job categories.'
+        });
+      }
+      return res.status(400).json({ success: false, message: error.message });
+    }
+
+    res.json({
+      success: true,
+      message: `Updated ${data?.length || 0} job listing(s) from "${fromTrim}" to "${toTrim}".`,
+      updatedCount: data?.length || 0
+    });
   } catch (err) {
     next(err);
   }
@@ -240,18 +619,33 @@ exports.getUsers = async (req, res, next) => {
 exports.getAdminJobs = async (req, res, next) => {
   try {
     const adminClient = getAdminClient(req);
-    const { data, error } = await adminClient
-      .from('jobs')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const [jobsRes, appsRes] = await Promise.all([
+      adminClient.from('jobs').select('*').order('created_at', { ascending: false }),
+      adminClient.from('applications').select('id, job_id')
+    ]);
 
-    if (error) throw error;
+    if (jobsRes.error) throw jobsRes.error;
 
-    const jobs = (data || []).sort((a, b) => {
-      const aTime = new Date(a.posted_at || a.created_at || 0).getTime();
-      const bTime = new Date(b.posted_at || b.created_at || 0).getTime();
-      return bTime - aTime;
-    });
+    const appCountMap = new Map();
+    if (!appsRes.error && Array.isArray(appsRes.data)) {
+      appsRes.data.forEach((a) => {
+        if (a.job_id) {
+          appCountMap.set(a.job_id, (appCountMap.get(a.job_id) || 0) + 1);
+        }
+      });
+    }
+
+    const jobs = (jobsRes.data || [])
+      .map((j) => ({
+        ...j,
+        is_published: j.is_published !== undefined ? j.is_published : j.is_active !== false,
+        applications_count: appCountMap.get(j.id) || 0
+      }))
+      .sort((a, b) => {
+        const aTime = new Date(a.posted_at || a.created_at || 0).getTime();
+        const bTime = new Date(b.posted_at || b.created_at || 0).getTime();
+        return bTime - aTime;
+      });
 
     res.json({ success: true, count: jobs.length, jobs });
   } catch (err) {
@@ -366,26 +760,45 @@ exports.updateJob = async (req, res, next) => {
 exports.toggleJobStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { is_active } = req.body;
-    if (typeof is_active !== 'boolean') {
-      return res.status(400).json({ success: false, message: 'is_active boolean flag is required.' });
+    const { is_active, is_published } = req.body || {};
+    if (typeof is_active !== 'boolean' && typeof is_published !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'is_active or is_published boolean flag is required.' });
     }
 
     const adminClient = getAdminClient(req);
-    const { data, error } = await adminClient
+    const fullUpdate = {
+      ...(typeof is_active === 'boolean' ? { is_active } : {}),
+      ...(typeof is_published === 'boolean' ? { is_published, is_active: typeof is_active === 'boolean' ? is_active : is_published } : {}),
+      updated_at: new Date().toISOString()
+    };
+
+    let { data, error } = await adminClient
       .from('jobs')
-      .update({ is_active, updated_at: new Date().toISOString() })
+      .update(fullUpdate)
       .eq('id', id)
       .select()
       .single();
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || /is_published|column/i.test(error.message))) {
+      const fallbackActive = typeof is_active === 'boolean' ? is_active : Boolean(is_published);
+      const retry = await adminClient
+        .from('jobs')
+        .update({ is_active: fallbackActive, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error || !data) {
       return res.status(400).json({ success: false, message: error?.message || 'Failed to update job status.' });
     }
 
+    const activeState = data.is_active !== false && data.is_published !== false;
     res.json({
       success: true,
-      message: is_active ? 'Job listing activated.' : 'Job listing deactivated.',
+      message: activeState ? 'Job listing published & active.' : 'Job listing unpublished / closed.',
       job: data
     });
   } catch (err) {
@@ -423,6 +836,95 @@ exports.syncExternalJobs = async (req, res, next) => {
       message: `Synced external jobs: ${result.inserted} inserted, ${result.updated} refreshed.`,
       ...result,
       providers: jobAggregatorService.getProviderConfigStatus()
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.getAdminInvitations = async (req, res, next) => {
+  try {
+    const adminClient = getAdminClient(req);
+    const { data, error } = await adminClient
+      .from('admin_invitations')
+      .select('id, invited_email, created_by, used_by, used_at, expires_at, is_revoked, created_at')
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      if (error.code === '42P01' || String(error.message || '').toLowerCase().includes('does not exist')) {
+        return res.json({
+          success: true,
+          invitations: [],
+          migrationRequired: true,
+          message: 'Run migration 19_admin_invitations_and_auth_isolation.sql to enable Admin Invitations.'
+        });
+      }
+      throw error;
+    }
+
+    res.json({
+      success: true,
+      invitations: data || []
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.createAdminInvitation = async (req, res, next) => {
+  try {
+    const invitedEmail = req.body?.invitedEmail ? String(req.body.invitedEmail).trim().toLowerCase() : null;
+    const expiresHours = Math.min(720, Math.max(1, Number(req.body?.expiresHours) || 48));
+
+    // Generate cryptographically random single-use invitation code (returned once, only hash stored)
+    const rawHex = crypto.randomBytes(8).toString('hex').toUpperCase();
+    const generatedCode = `CAI-${rawHex.slice(0, 4)}-${rawHex.slice(4, 8)}-${rawHex.slice(8, 12)}-${rawHex.slice(12, 16)}`;
+
+    const adminClient = getAdminClient(req);
+    const { data, error } = await adminClient.rpc('create_admin_invitation', {
+      p_code: generatedCode,
+      p_invited_email: invitedEmail,
+      p_expires_hours: expiresHours
+    });
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: error.message || 'Failed to generate administrator invitation.'
+      });
+    }
+
+    res.status(201).json({
+      success: true,
+      inviteCode: generatedCode,
+      invitation: data
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.revokeAdminInvitation = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const adminClient = getAdminClient(req);
+    const { error } = await adminClient
+      .from('admin_invitations')
+      .update({ is_revoked: true })
+      .eq('id', id)
+      .is('used_at', null);
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: error.message || 'Failed to revoke administrator invitation.'
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Administrator invitation revoked.'
     });
   } catch (err) {
     next(err);
