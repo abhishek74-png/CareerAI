@@ -1,5 +1,5 @@
 # CareerAI – AI-Powered Career Guidance & Job Recommendation System
-
+live - https://careerai-web.netlify.app/
 > **B.Tech Final-Year Capstone Project**  
 > A production-quality full-stack AI SaaS platform that analyzes candidate resumes, extracts technical & soft skills, scores ATS readiness, recommends matching job roles, visualizes skill gaps, generates personalized learning roadmaps, conducts interactive AI mock interviews, and tracks job applications.
 
